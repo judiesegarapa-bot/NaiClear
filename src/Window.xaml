@@ -135,7 +135,7 @@
                 <Button x:Name="WithHidden" Content="只选有隐藏的" ToolTip="勾选发现透明通道或 RGB 隐写标记的原图" Style="{StaticResource Small}" Padding="10,5" Margin="8,0,0,0"/>
               </StackPanel>
             </StackPanel>
-            <ListBox x:Name="Files" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Background="Transparent" VirtualizingPanel.VirtualizationMode="Recycling">
+            <ListBox x:Name="Files" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Background="Transparent" ScrollViewer.CanContentScroll="True" VirtualizingPanel.ScrollUnit="Item" VirtualizingPanel.VirtualizationMode="Recycling">
               <ListBox.ItemTemplate>
                 <DataTemplate>
                   <DockPanel ToolTip="{Binding Hint}">

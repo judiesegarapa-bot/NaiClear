@@ -1,7 +1,44 @@
-import { clean } from "./png.js?v=1.2.0";
-import { ZipWriter } from "./zip.js?v=1.2.0";
+import { clean } from "./png.js?v=1.4.0";
+import { ZipWriter } from "./zip.js?v=1.4.0";
 
 let zip, output;
+
+function discard(bytes) {
+  try { bytes.buffer.transfer?.(0); }
+  catch { /* Some engines manage the buffer lifetime internally. */ }
+}
+
+// A file:// page may not have OPFS. Let the browser stream the ZIP directly
+// to its Blob store instead of retaining a list of per-image Blob handles.
+function temporaryBlobs() {
+  if (typeof TransformStream === "undefined" || typeof Response === "undefined") {
+    const parts = [];
+    return {
+      onDisk: false,
+      write(bytes) { parts.push(new Blob([bytes])); },
+      finish() { return new Blob(parts, { type: "application/zip" }); }
+    };
+  }
+  const pipe = new TransformStream();
+  const writer = pipe.writable.getWriter();
+  const result = new Response(pipe.readable, { headers: { "Content-Type": "application/zip" } }).blob();
+  result.catch(() => {});
+  let previous;
+  return {
+    onDisk: false,
+    async write(bytes) {
+      await writer.write(bytes);
+      // With zero readable high-water mark the previous chunk has been
+      // consumed before this write can complete. Release large PNGs early.
+      if (previous?.byteLength >= 65536) discard(previous);
+      previous = bytes;
+    },
+    async finish() {
+      await writer.close();
+      return result;
+    }
+  };
+}
 
 async function openOutput(handle) {
   if (handle?.createSyncAccessHandle) {
@@ -24,14 +61,7 @@ async function openOutput(handle) {
       };
     } catch { /* Private storage is unavailable. Use browser-managed blobs. */ }
   }
-  // Snapshot each piece immediately so the worker never retains an array of
-  // decoded images or constructs an archive-sized contiguous ArrayBuffer.
-  const parts = [];
-  return {
-    onDisk: false,
-    write(bytes) { parts.push(new Blob([bytes])); },
-    finish() { return new Blob(parts, { type: "application/zip" }); }
-  };
+  return temporaryBlobs();
 }
 
 self.onmessage = async ({ data: { task, file, handle, name, data } }) => {
@@ -42,6 +72,9 @@ self.onmessage = async ({ data: { task, file, handle, name, data } }) => {
       self.postMessage({ onDisk: output.onDisk });
     } else if (task === "add") {
       await zip.add({ name, data });
+      // The file sink consumed the buffer synchronously. The fallback
+      // stream manages its own lifetime until the browser pulls the data.
+      if (output.onDisk) discard(data);
       self.postMessage({});
     } else if (task === "finish") {
       await zip.finish();
@@ -49,8 +82,11 @@ self.onmessage = async ({ data: { task, file, handle, name, data } }) => {
     } else {
       if (file.size > 256 * 1024 * 1024) throw new Error("单张图片不能超过 256 MB");
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const result = await clean(bytes);
-      self.postMessage({ result }, [result.buffer]);
+      const result = await clean(bytes, true);
+      const head = new DataView(bytes.buffer);
+      const large = head.getUint32(16) * head.getUint32(20) > 4000000;
+      if (result.buffer !== bytes.buffer) discard(bytes);
+      self.postMessage({ result, large }, [result.buffer]);
     }
   } catch (error) {
     // Failed PNGs can be skipped. A broken ZIP write invalidates the whole archive.

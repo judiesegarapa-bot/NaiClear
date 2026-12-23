@@ -4,15 +4,15 @@
 
 [Open the web app](https://judiesegarapa-bot.github.io/NaiClear/) · [Download NaiClear.exe](https://github.com/judiesegarapa-bot/NaiClear/releases/latest/download/NaiClear.exe) · [Project overview](README.en.md)
 
-Both versions process PNGs locally and leave your originals untouched. NaiClear checks for metadata markers without unpacking hidden prompts. It never uploads images.
+Both versions process PNGs locally and leave your originals untouched. NaiClear checks for metadata markers without unpacking hidden prompts. It never uploads images. To work offline, open the standalone `NaiClear.html` file in your browser and follow the web instructions.
 
 ## Web app
 
 1. Drop PNGs and folders into the window, or click **选择图片** (Choose images) or **选择文件夹** (Choose folder). Only the top level of each folder is included. Files with identical names and contents count once. Some browsers support pasting files with **Ctrl+V**.
-2. Check the file count, then click **清理并下载** (Clean and download) or press **Ctrl+Enter**. The web app uses default cleaning only. Import shows the count without a metadata scan, file list, labels, previews, checkboxes or mode selector.
+2. Check the file count and total size, then click **清理并下载** (Clean and download) or press **Ctrl+Enter**. The web app uses default cleaning only. Import shows no metadata scan, file list, labels, previews, checkboxes or mode selector.
 3. One verified copy downloads as `name-clean.png`. Multiple copies download in one ZIP with duplicate names numbered. Click **重新下载** (Download again) to retry. Once the download finishes, click **重新选择** (Choose again) to release the result and start a new batch.
 
-**Large batches** — Keep each ZIP under 4 GB. Where supported, the app streams the ZIP into private browser storage. Otherwise it uses browser-managed blobs, which can require more memory. Split batches if disk space or memory runs low. After an unexpected closure, the app attempts to reclaim abandoned temporary archives on your next visit.
+**Large batches** — Keep each ZIP under 4 GB. The app streams the ZIP into private browser storage when possible. If the browser restricts storage for offline HTML files, the app uses a download stream where supported. Click **重新选择** (Choose again) after downloading to release the result. Split batches if disk space or memory runs low. After an unexpected closure, the app attempts to reclaim abandoned temporary archives on your next visit.
 
 ## Windows app
 

@@ -5,7 +5,7 @@ $compiler = Join-Path $framework 'csc.exe'
 $refs = @('WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll','System.Web.Extensions.dll','System.Windows.Forms.dll','System.Drawing.dll')
 $opts = @('/nologo','/codepage:65001','/optimize+','/platform:x64','/target:winexe')
 foreach ($ref in $refs) { $opts += ('/reference:' + (Join-Path $framework $ref)) }
-$src = @('src\Png.cs','src\Resolution.cs','src\Stealth.cs','src\Engine.cs','src\Program.cs')
+$src = @('src\Png.cs','src\LiteralDeflate.cs','src\Resolution.cs','src\Stealth.cs','src\Engine.cs','src\Program.cs')
 if ($TestCore) {
     $opts += '/out:tests\Core.exe'
 } else {

@@ -1,4 +1,4 @@
-import { Batch } from "./batch.js?v=1.2.0";
+import { Batch } from "./batch.js?v=1.4.0";
 
 const $ = selector => document.querySelector(selector);
 let files = [], job = null, download = null, dragDepth = 0;
@@ -116,13 +116,18 @@ $("#clean").onclick = () => {
   if (download) return save();
   if (!files.length) return;
   run(async current => {
-    let done = 0, failed = 0;
+    let done = 0, failed = 0, lastUpdate = 0;
     const label = files.length > 1 ? "正在清理并打包" : "正在清理";
     progress(label, 0, files.length);
     for await (const { file, result, error } of current.process(files)) {
       if (error) failed++;
       else await current.add(file.name, result);
-      progress(label, ++done, files.length);
+      done++;
+      const now = performance.now();
+      if (done === files.length || now - lastUpdate >= 80) {
+        progress(label, done, files.length);
+        lastUpdate = now;
+      }
     }
     if (!current.count) throw new Error("没有可以安全输出的图片，请检查 PNG 格式、图片大小及文件完整性。");
     progress(current.count > 1 ? "正在完成 ZIP" : "正在准备下载");

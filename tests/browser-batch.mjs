@@ -1,6 +1,7 @@
 // Optional, local-only Chrome benchmark. Requires Node 24+ and playwright-core
 // (installed locally or on NODE_PATH). No private source files are used.
 // node tests/browser-batch.mjs --count 220 --marked-every 2 [--output new.zip]
+// For a disconnected file:// test, pass --html path/to/NaiClear.html.
 // Use --docs path/to/docs for another build, --chrome path/to/chrome.exe for
 // a custom browser, --marked-every 0 for no markers, or 1 for all marked.
 import assert from "node:assert/strict";
@@ -11,13 +12,13 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { crc32, deflateSync, inflateSync } from "node:zlib";
 
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 const { values } = parseArgs({ options: Object.fromEntries(
-  ["count", "marked-every", "docs", "chrome", "output", "timeout"].map(key => [key, { type: "string" }])
+  ["count", "marked-every", "docs", "html", "chrome", "output", "timeout"].map(key => [key, { type: "string" }])
 ) });
 const count = Number(values.count ?? 220);
 const every = Number(values["marked-every"] ?? 2);
@@ -196,6 +197,12 @@ async function benchmark(context, paths, dest) {
   const page = context.pages()[0] || await context.newPage();
   page.setDefaultTimeout(timeout);
   const errors = [], downloads = [];
+  if (values.html) {
+    await context.setOffline(true);
+    page.on("request", request => {
+      if (/^https?:/.test(request.url())) errors.push("The offline build requested a network resource");
+    });
+  }
   page.on("pageerror", error => errors.push(error.message));
   page.on("download", download => downloads.push(download));
   // Inspect only request types. Never retain File objects or transferred buffers.
@@ -232,7 +239,8 @@ async function benchmark(context, paths, dest) {
     metrics.push({ stage, pageHeapMiB: toMiB(heap.usedSize), nodes: dom.nodes,
       ...info.probe, storageMiB: toMiB(info.storage) });
   }
-  const url = "http://127.0.0.1:" + server.address().port + "/?benchmark=1";
+  const url = values.html ? pathToFileURL(resolve(values.html)).href :
+    "http://127.0.0.1:" + server.address().port + "/?benchmark=1";
   await page.goto(url);
   await sample("start");
   let start = performance.now();
@@ -262,7 +270,8 @@ async function benchmark(context, paths, dest) {
   await sample("saved");
   await page.locator("#reset").click();
   await page.locator("#workspace").waitFor({ state: "hidden" });
-  await page.waitForFunction(async () => {
+  // A file URL can deny getDirectory even if the API is present.
+  if (!values.html) await page.waitForFunction(async () => {
     const root = await navigator.storage.getDirectory();
     for await (const name of root.keys()) if (name.startsWith("naiclear-batch-")) return false;
     return true;
@@ -281,8 +290,10 @@ try {
   const entries = [...files.values()];
   const inputMiB = toMiB(entries.reduce((sum, f) => sum + f.bytes, 0));
   console.log({ count, width, height, marked: entries.filter(f => f.hidden).length, inputMiB, generatedMs: elapsed(start) });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  if (!values.html) {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+  }
   // Incognito storage may use RAM. Use an isolated regular profile to measure
   // disk-backed archives, and remove the entire generated profile on exit.
   browser = await chromium.launchPersistentContext(join(dir, "profile"), {
@@ -299,6 +310,6 @@ try {
   console.log(JSON.stringify({ ...results, verified: count, zipMiB: toMiB(bytes), verifyMs: elapsed(verifyStart) }, null, 2));
 } finally {
   await browser?.close().catch(() => {});
-  server.close();
+  if (server.listening) server.close();
   await rm(dir, { recursive: true, force: true, maxRetries: 3 });
 }

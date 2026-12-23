@@ -4,7 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Web.Script.Serialization;
-using System.Threading.Tasks;
+using System.Threading;
+using System.Runtime.InteropServices;
 
 namespace NaiClear
 {
@@ -14,6 +15,7 @@ namespace NaiClear
         public int Width, Height, Depth, Color;
         public string Reason;
         public bool AlphaMarker, RgbMarker, Extra, Properties;
+        internal Png.Scan Snapshot;
         public bool Hidden { get { return AlphaMarker || RgbMarker; } }
         public bool HasMetadata { get { return Hidden || Extra; } }
         public string Name { get { return System.IO.Path.GetFileName(Path); } }
@@ -37,17 +39,18 @@ namespace NaiClear
             return result.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
-        public static Finding Run(string path, string output, Action<Finding,Png> preview=null,bool exact=false)
+        static Finding Run(string path,string output,Action<Finding,Png> preview,bool exact,Png.Buffers buffers,Png.Scan prior)
         {
             var result = new Finding { Path=path };
             try
             {
-                var image = Png.Load(path);
+                var image=Png.Load(path,buffers,output==null,preview!=null,prior);
+                result.Snapshot=image.Snapshot;
                 result.Width = image.Width;
                 result.Height = image.Height;
                 result.Depth=image.Depth;
                 result.Color=image.Color;
-                var markers=Stealth.Detect(image);
+                var markers=image.Markers;
                 result.AlphaMarker=markers.Alpha;
                 result.RgbMarker=markers.RGB;
                 result.Reason=markers.Reason;
@@ -60,15 +63,7 @@ namespace NaiClear
                     {
                         if (File.Exists(output)) throw new IOException("已存在同名文件，未覆盖");
                         markers.Clear(image,exact);
-                        byte[] encoded = image.Encode(result.Hidden);
-                        WriteNew(output, encoded, delegate(string tmp) {
-                            var check = Png.Load(tmp,true);
-                            image.CompareStructure(check,result.Hidden);
-                            var remaining=Stealth.Detect(check);
-                            if (remaining.Alpha || remaining.RGB) throw new InvalidDataException("隐写复查未通过");
-                            for (int i=0; i<image.Pixels.Length; i++)
-                                if (check.Pixels[i] != image.Pixels[i]) throw new InvalidDataException("像素复查未通过");
-                        });
+                        WriteNew(output,image,result.Hidden);
                         result.Saved = output;
                     }
                     catch (Exception e) { result.SaveError = e.Message; }
@@ -78,24 +73,87 @@ namespace NaiClear
             return result;
         }
 
-        public static void WriteNew(string path, byte[] bytes, Action<string> check)
+        static void WriteNew(string path,Png image,bool modified)
         {
             string dir = Path.GetDirectoryName(path);
             Directory.CreateDirectory(dir);
             string tmp = Path.Combine(dir,".nc-"+Guid.NewGuid().ToString("N")+".tmp");
             try
             {
-                using (var stream = new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-                    stream.Write(bytes,0,bytes.Length);
-                if (check != null) check(tmp);
+                using (var stream = new FileStream(tmp,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,65536))
+                {
+                    image.Write(stream,modified);
+                    stream.Flush();
+                    stream.Position=0;
+                    image.Verify(stream,modified);
+                }
                 File.Move(tmp,path);
             }
             finally { if (File.Exists(tmp)) File.Delete(tmp); }
         }
 
-        public static Finding[] Batch(IList<string> paths, string directory, bool rename, Action<int> progress, Action<Finding,Png> preview=null,bool exact=false)
+        // Sample counters between images. No polling timer stays active while idle.
+        [DllImport("kernel32.dll")]
+        static extern bool GetSystemTimes(out long idle,out long kernel,out long user);
+
+        [DllImport("kernel32.dll")]
+        static extern bool GetPhysicallyInstalledSystemMemory(out ulong kib);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct Power
         {
-            int done = 0;
+            internal byte LineStatus, BatteryFlag, Percent, PowerSaving;
+            internal uint SecondsLeft, FullSeconds;
+        }
+
+        [DllImport("kernel32.dll")]
+        static extern bool GetSystemPowerStatus(out Power status);
+
+        // Keep the strip policy stable across import and save. Low-memory
+        // systems use smaller caches even when the processor has many cores.
+        static bool SmallMemory()
+        {
+            ulong kib;
+            return GetPhysicallyInstalledSystemMemory(out kib) && kib>0 && kib<=4*1024*1024;
+        }
+        internal static readonly bool LowMemory=SmallMemory();
+
+        sealed class Pacer
+        {
+            readonly System.Diagnostics.Stopwatch watch=System.Diagnostics.Stopwatch.StartNew();
+            readonly bool small=Environment.ProcessorCount<=4 || LowMemory;
+            long lastBreak, lastPoll, idle, total;
+            bool battery, busy;
+
+            public Pacer() { Sample(); }
+            void Sample()
+            {
+                long i,k,u;
+                if (GetSystemTimes(out i,out k,out u))
+                {
+                    long elapsed=k+u-total;
+                    if (total!=0 && elapsed>0) busy=(i-idle)*100 < elapsed*20;
+                    idle=i;
+                    total=k+u;
+                }
+                Power power;
+                battery=GetSystemPowerStatus(out power) && (power.LineStatus==0 || power.PowerSaving==1);
+                lastPoll=watch.ElapsedMilliseconds;
+            }
+
+            public void YieldIfNeeded()
+            {
+                long now=watch.ElapsedMilliseconds;
+                if (now-lastPoll>=1000) Sample();
+                if (now-lastBreak<75 || !(battery || busy || small)) return;
+                Thread.Sleep(busy ? 40 : 25);
+                lastBreak=watch.ElapsedMilliseconds;
+            }
+        }
+
+        public static Finding[] Batch(IList<string> paths, string directory, bool rename, Action<int> progress,
+            Action<Finding,Png> preview=null,bool exact=false,IDictionary<string,Png.Scan> scans=null,int previewLimit=Int32.MaxValue)
+        {
             var jobs = new Finding[paths.Count];
             var dest = new string[paths.Count];
             if (directory != null)
@@ -114,10 +172,25 @@ namespace NaiClear
                     dest[i]=target;
                 }
             }
-            Parallel.For(0, paths.Count, new ParallelOptions { MaxDegreeOfParallelism=2 }, i => {
-                jobs[i]=Run(paths[i],dest[i],preview,exact);
-                if (progress!=null) lock(jobs) progress(++done);
-            });
+            // One background job owns all large buffers. Never keep a decoded
+            // image alive because another file in the batch is still running.
+            var buffers=new Png.Buffers();
+            var thread=Thread.CurrentThread;
+            var priority=thread.Priority;
+            var pacer=new Pacer();
+            try
+            {
+                thread.Priority=ThreadPriority.BelowNormal;
+                for (int i=0;i<paths.Count;i++)
+                {
+                    Png.Scan prior=null;
+                    if (scans!=null) scans.TryGetValue(paths[i],out prior);
+                    jobs[i]=Run(paths[i],dest[i],i<previewLimit ? preview : null,exact,buffers,prior);
+                    if (progress!=null) progress(i+1);
+                    if (i+1<paths.Count) pacer.YieldIfNeeded();
+                }
+            }
+            finally { thread.Priority=priority; }
             return jobs;
         }
 

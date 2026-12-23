@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -67,6 +66,11 @@ namespace NaiClear
             public string Color { get { return !Valid || Item.SaveError!=null ? "#B73D2D" :
                 Item.Saved!=null ? "#007665" : "#617580"; } }
             public BitmapSource Preview { get; set; }
+            internal void SetPreview(BitmapSource source)
+            {
+                Preview=source;
+                if (PropertyChanged!=null) PropertyChanged(this,new PropertyChangedEventArgs("Preview"));
+            }
             public event PropertyChangedEventHandler PropertyChanged;
             public bool Marked
             {
@@ -88,7 +92,12 @@ namespace NaiClear
         Row[] rows;
         bool busy, finished, marking;
         string dest;
-        int previewId;
+        const int InitialThumbs=24;
+        int previewId, previewEdge, thumbId, firstVisible, visibleRows=12;
+        readonly Dictionary<int,Row> cached=new Dictionary<int,Row>();
+        readonly DispatcherTimer thumbTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(90)};
+        readonly System.Threading.SemaphoreSlim previewSlot=new System.Threading.SemaphoreSlim(1,1);
+        Finding previewItem;
         T Get<T>(string key) where T:FrameworkElement { return (T)Window.FindName(key); }
         Button Btn(string key) { return Get<Button>(key); }
         TextBlock Label(string key) { return Get<TextBlock>(key); }
@@ -112,12 +121,21 @@ namespace NaiClear
             Window.Width=Math.Min(SystemParameters.WorkArea.Width,Window.Width);
             Window.Height=Math.Min(SystemParameters.WorkArea.Height,Window.Height);
             list=Get<ListBox>("Files");
+            list.AddHandler(ScrollViewer.ScrollChangedEvent,new ScrollChangedEventHandler((sender,e)=>{
+                firstVisible=Math.Max(0,(int)e.VerticalOffset);
+                visibleRows=Math.Max(1,(int)Math.Ceiling(e.ViewportHeight)+1);
+                QueueThumbnails();
+            }));
+            thumbTimer.Tick+=delegate { thumbTimer.Stop(); RefreshThumbnails(); };
             action=Btn("Clean");
             Get<Border>("DropSurface").MouseLeftButtonUp+=delegate { Pick(); };
             Btn("Home").Click+=delegate {
                 list.ItemsSource=null;
                 rows=null;
+                cached.Clear();
+                QueueThumbnails();
                 Get<Image>("Thumb").Source=null;
+                previewItem=null;
                 previewId++;
                 Show("Toast",false);
                 Show("Welcome",true);
@@ -217,6 +235,7 @@ namespace NaiClear
                 }
             };
             Window.Closing += (s,e) => { if (busy) e.Cancel=true; };
+            Window.Closed += delegate { thumbTimer.Stop(); thumbId++; previewId++; };
             if (paths.Length!=0) Window.Loaded += delegate { Start(paths); };
         }
 
@@ -246,6 +265,7 @@ namespace NaiClear
                 image.Source=Get<Image>("Thumb").Source;
                 Label("PreviewName").Text="原图   "+(list.SelectedIndex+1)+" / "+rows.Length+"      ←  →  切换      "+Current.Name;
                 Show("PreviewOverlay",true);
+                Select();
                 return;
             }
             Show("PreviewOverlay",false);
@@ -271,8 +291,9 @@ namespace NaiClear
 
         static BitmapSource Thumbnail(Png image)
         {
+            if (image.Miniature!=null) image=image.Miniature;
             // Downsample while the straight pixels are still in memory. Keep only the small copy.
-            double scale=Math.Min(1,144.0/Math.Max(image.Width,image.Height));
+            double scale=Math.Min(1,72.0/Math.Max(image.Width,image.Height));
             int w=Math.Max(1,(int)Math.Round(image.Width*scale));
             int h=Math.Max(1,(int)Math.Round(image.Height*scale));
             var thumb=new byte[w*h*4];
@@ -280,11 +301,11 @@ namespace NaiClear
             for (int x=0;x<w;x++)
             {
                 int r=0,g=0,b=0,a=0;
-                for (int dy=0;dy<3;dy++)
-                for (int dx=0;dx<3;dx++)
+                for (int dy=0;dy<2;dy++)
+                for (int dx=0;dx<2;dx++)
                 {
-                    int sx=(int)(((6*x+dx*2+1)*(long)image.Width)/(6*w));
-                    int sy=(int)(((6*y+dy*2+1)*(long)image.Height)/(6*h));
+                    int sx=(int)(((4*x+dx*2+1)*(long)image.Width)/(4*w));
+                    int sy=(int)(((4*y+dy*2+1)*(long)image.Height)/(4*h));
                     int pos=(sy*image.Width+sx)*4, alpha=image.Pixels[pos+3];
                     a+=alpha;
                     b+=image.Pixels[pos]*alpha;
@@ -292,14 +313,53 @@ namespace NaiClear
                     r+=image.Pixels[pos+2]*alpha;
                 }
                 int offset=(y*w+x)*4;
-                thumb[offset]=(byte)(b/(255*9));
-                thumb[offset+1]=(byte)(g/(255*9));
-                thumb[offset+2]=(byte)(r/(255*9));
-                thumb[offset+3]=(byte)(a/9);
+                thumb[offset]=(byte)(b/(255*4));
+                thumb[offset+1]=(byte)(g/(255*4));
+                thumb[offset+2]=(byte)(r/(255*4));
+                thumb[offset+3]=(byte)(a/4);
             }
             var source=BitmapSource.Create(w,h,96,96,PixelFormats.Pbgra32,null,thumb,4*w);
             source.Freeze();
             return source;
+        }
+
+        void QueueThumbnails()
+        {
+            thumbId++;
+            thumbTimer.Stop();
+            if (!busy && rows!=null && rows.Length>InitialThumbs) thumbTimer.Start();
+        }
+
+        // Keep just the visible rows and a small scroll margin. Fetch missing
+        // previews only after the list has stopped moving, one decoder at a time.
+        async void RefreshThumbnails()
+        {
+            if (busy || rows==null) return;
+            int token=thumbId,first=Math.Max(0,firstVisible-6);
+            int end=Math.Min(rows.Length,firstVisible+visibleRows+6);
+            foreach (int i in cached.Keys.Where(k=>k<first || k>=end).ToArray())
+            {
+                cached[i].SetPreview(null);
+                cached.Remove(i);
+            }
+            for (int i=first;i<end;i++)
+            {
+                if (token!=thumbId) return;
+                var row=rows[i];
+                if (!row.Valid || row.Preview!=null) continue;
+                await previewSlot.WaitAsync();
+                try
+                {
+                    if (token!=thumbId) return;
+                    string path=row.Item.Path;
+                    var small=await Task.Run(()=>Png.Preview(path,72));
+                    if (token!=thumbId) return;
+                    cached[i]=row;
+                    row.SetPreview(small);
+                }
+                catch (Exception) { /* A moved source must not block the other rows. */ }
+                finally { previewSlot.Release(); }
+            }
         }
 
         bool SavedHere(Finding f)
@@ -340,6 +400,10 @@ namespace NaiClear
                 if (save && files.Count==0) return;
                 if (files.Count==0) { Warn("没有找到 PNG 图片。文件夹只检查当前层。"); return; }
                 busy=true;
+                QueueThumbnails();
+                previewId++;
+                previewItem=null;
+                Get<Image>("Thumb").Source=null;
                 Show("Toast",false);
                 Show("Busy",true);
                 Get<StackPanel>("Actions").IsEnabled=false;
@@ -351,18 +415,27 @@ namespace NaiClear
                 progress.Maximum=files.Count;
                 progress.Value=0;
                 int selected=save ? list.SelectedIndex : 0;
-                var previews=new ConcurrentDictionary<string,BitmapSource>(StringComparer.OrdinalIgnoreCase);
+                var previews=new Dictionary<string,BitmapSource>(StringComparer.OrdinalIgnoreCase);
+                var updates=Stopwatch.StartNew();
+                Action<Finding,Png> makeThumb=null;
+                if (!save) makeThumb=(f,image)=>previews[f.Path]=Thumbnail(image);
+                var scans=save ? rows.Where(r=>r.Item.Snapshot!=null)
+                    .ToDictionary(r=>r.Item.Path,r=>r.Item.Snapshot,StringComparer.OrdinalIgnoreCase) : null;
                 var results=await Task.Run(()=>Engine.Batch(files,save ? dest : null,true,n=>{
+                    if (n!=files.Count && updates.ElapsedMilliseconds<80) return;
+                    updates.Restart();
                     Window.Dispatcher.BeginInvoke(new Action(()=>{
                         progress.Value=n;
                         status.Text=task+"   "+n+" / "+files.Count;
                     }));
-                },(f,image)=>previews[f.Path]=Thumbnail(image),exact));
+                },makeThumb,exact,scans,InitialThumbs));
                 if (!save)
                 {
                     dest=Path.Combine(Path.GetDirectoryName(files[0]),"已清理");
                     selected=Math.Max(0,Array.FindIndex(results,i=>i.Error==null));
                     rows=results.Select(item=>new Row{ Item=item, Checked=item.Error==null, Changed=ResetOutput }).ToArray();
+                    cached.Clear();
+                    firstVisible=0;
                 }
                 else
                 {
@@ -376,10 +449,11 @@ namespace NaiClear
                     if (firstFailure>=0) selected=firstFailure;
                     else if (selected<0 || !rows[selected].Marked) selected=Array.FindIndex(rows,r=>r.Marked);
                 }
-                foreach (var row in rows)
+                if (!save) for (int i=0;i<Math.Min(rows.Length,InitialThumbs);i++)
                 {
+                    var row=rows[i];
                     BitmapSource thumb;
-                    if (previews.TryGetValue(row.Item.Path,out thumb)) row.Preview=thumb;
+                    if (previews.TryGetValue(row.Item.Path,out thumb)) { row.Preview=thumb; cached[i]=row; }
                 }
                 Show("Welcome",false);
                 Show("Offline",false);
@@ -408,6 +482,7 @@ namespace NaiClear
             finally
             {
                 busy=false;
+                QueueThumbnails();
                 Show("Busy",false);
                 Get<StackPanel>("Actions").IsEnabled=true;
                 Get<Grid>("Work").IsEnabled=true;
@@ -455,22 +530,28 @@ namespace NaiClear
             Show("Locate",item.Saved!=null);
             Btn("Locate").ToolTip=item.Saved;
             var thumb=Get<Image>("Thumb");
-            thumb.Source=((Row)list.SelectedItem).Preview;
+            int edge=Large ? 2400 : 960;
+            if (previewItem==item && thumb.Source!=null && previewEdge>=edge) return;
+            if (previewItem!=item) thumb.Source=row.Preview;
+            previewItem=null;
             if (item.Error!=null) return;
             try
             {
-                // Keep only the current picture at full preview size, even in a large batch.
-                await Task.Delay(80);
+                // A fast sequence of arrow keys should decode only the final
+                // selection. Do not hold a full source raster behind the preview.
+                await Task.Delay(120);
                 if (token!=previewId) return;
-                var source=await Task.Run(()=>{
-                    var pic=Png.Load(item.Path);
-                    BitmapSource image=BitmapSource.Create(pic.Width,pic.Height,96,96,PixelFormats.Bgra32,null,pic.Pixels,pic.Width*4);
-                    double scale=2400.0/Math.Max(pic.Width,pic.Height);
-                    if (scale<1) image=new TransformedBitmap(image,new ScaleTransform(scale,scale));
-                    image.Freeze();
-                    return image;
-                });
+                await previewSlot.WaitAsync();
+                BitmapSource source;
+                try
+                {
+                    if (token!=previewId) return;
+                    source=await Task.Run(()=>Png.Preview(item.Path,edge));
+                }
+                finally { previewSlot.Release(); }
                 if (token!=previewId) return;
+                previewItem=item;
+                previewEdge=edge;
                 thumb.Source=source;
                 if (Large) Get<Image>("LargeImage").Source=source;
             }

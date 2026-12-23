@@ -8,6 +8,7 @@
 !/使用说明.md
 !/USAGE.en.md
 !/build.ps1
+!/build-web.mjs
 !/src/
 !/tests/
 !/docs/

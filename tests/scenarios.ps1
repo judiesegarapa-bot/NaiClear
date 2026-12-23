@@ -259,6 +259,30 @@ try {
         [SyntheticPng]::Make($path, $kind)
         $snapshots[$kind] = [Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
     }
+
+    # Model an external editor replacing a file between import and save.
+    # Deliberately preserve path, file length and modification time.
+    $png = [Reflection.Assembly]::LoadFrom($exePath).GetType('NaiClear.Png', $true)
+    $bufferType = $png.GetNestedType('Buffers', [Reflection.BindingFlags]::NonPublic)
+    $pool = [Activator]::CreateInstance($bufferType, $true)
+    $load = $png.GetMethod('Load')
+    $testFile = [IO.Path]::Combine($work, 'replace.png')
+    $a = [Convert]::FromBase64String($snapshots['opaque'])
+    $b = [Convert]::FromBase64String($snapshots['alpha-normal'])
+    $length = [Math]::Max($a.Length, $b.Length)
+    [array]::Resize([ref]$a, $length)
+    [array]::Resize([ref]$b, $length)
+    [IO.File]::WriteAllBytes($testFile, $a)
+    $when = [IO.File]::GetLastWriteTimeUtc($testFile)
+    $scan = $load.Invoke($null, @($testFile, $pool, $true, $false, $null)).Snapshot
+    if (!$scan) { throw 'Missing import scan.' }
+    $same = $load.Invoke($null, @($testFile, $pool, $false, $false, $scan))
+    if ($null -ne $same.Pixels -or $same.Markers.Alpha) { throw 'Unchanged file decoded twice.' }
+    [IO.File]::WriteAllBytes($testFile, $b)
+    [IO.File]::SetLastWriteTimeUtc($testFile, $when)
+    $changed = $load.Invoke($null, @($testFile, $pool, $false, $false, $scan))
+    if (!$changed.Markers.Alpha) { throw 'Stale scan reused for different PNG content.' }
+    [IO.File]::Delete($testFile)
     $blocked = Join-Path $work 'blocked'
     foreach ($command in @(('--scan "{0}"' -f $source), ('--export "{0}" "{1}"' -f $source, $blocked))) {
         $null = Invoke-PngTool $command -ExpectFailure

@@ -4,8 +4,8 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("NaiClear")]
 [assembly: AssemblyDescription("NovelAI PNG 元数据清理")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 
 namespace NaiClear
 {

@@ -44,7 +44,7 @@ async function temporaryZip() {
 // Only one request per worker can be in flight. Transfer cleaned buffers
 // instead of copying them across the worker boundary.
 function channel() {
-  const worker = new Worker(new URL("./worker.js?v=1.2.0", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./worker.js?v=1.4.0", import.meta.url), { type: "module" });
   let pending, failure;
   function fail(error) {
     failure = error;
@@ -74,7 +74,7 @@ function channel() {
 }
 
 export class Batch {
-  workers = [];
+  codec = null;
   aborted = false;
   temp = null;
   writer = null;
@@ -83,9 +83,9 @@ export class Batch {
 
   stop() {
     this.aborted = true;
-    for (const worker of this.workers) worker.stop();
+    this.codec?.stop();
     this.writer?.stop();
-    this.workers.length = 0;
+    this.codec = this.writer = null;
     this.temp?.release();
     this.temp = this.first = null;
   }
@@ -95,47 +95,37 @@ export class Batch {
   }
 
   async *process(files) {
-    // Large rasters and low-memory devices stay serial. Limit work to one
-    // pair, including ZIP writes, before reading the next pair from disk.
-    const parallel = files.length >= 8 && navigator.hardwareConcurrency >= 4 && (navigator.deviceMemory ?? 4) >= 4;
-    async function small(file) {
-      if (file.size > 8 * 1024 * 1024 || file.size < 33) return false;
-      try {
-        const head = new DataView(await file.slice(0, 26).arrayBuffer());
-        return head.getUint8(24) <= 8 && head.getUint32(16) * head.getUint32(20) <= 3000000;
-      } catch { return false; }
-    }
-    let processed = 0;
-    for (let i = 0; i < files.length;) {
+    // Don't decode the next file until the current one has reached the ZIP.
+    // One codec keeps peak memory independent of the number of CPU cores.
+    let processed = 0, lastBreak = performance.now();
+    const lowMemory = navigator.deviceMemory <= 4;
+    const smallDevice = (navigator.hardwareConcurrency || 2) <= 4 || lowMemory;
+    const renewAfter = lowMemory ? 12 : 32;
+    for (const file of files) {
+      if (smallDevice && performance.now() - lastBreak > 75) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+        lastBreak = performance.now();
+      }
       this.check();
-      const pair = parallel && i + 1 < files.length &&
-        (await Promise.all([small(files[i]), small(files[i + 1])])).every(Boolean);
-      this.check();
-      const n = pair ? 2 : 1;
-      const group = files.slice(i, i + n);
-      const results = await Promise.all(group.map((file, j) => {
-        this.workers[j] ??= channel();
-        return this.workers[j].send({ task: "clean", file });
-      }));
-      processed += n;
-      // CompressionStream's native buffers may outlive the JS arrays. Retire
-      // the codecs periodically so memory stays bounded even on long runs.
-      if (processed >= 32 || i + n === files.length) {
-        for (const worker of this.workers) worker.stop();
-        this.workers.length = 0;
+      this.codec ??= channel();
+      const result = await this.codec.send({ task: "clean", file });
+      // Release native stream buffers periodically and after very large inputs.
+      if (++processed >= renewAfter || file.size > 8388608 || result.large) {
+        this.codec.stop();
+        this.codec = null;
         processed = 0;
       }
-      for (let j = 0; j < n; ++j) {
-        this.check();
-        yield { file: group[j], ...results[j] };
-      }
-      i += n;
+      this.check();
+      yield { file, ...result };
     }
+    this.codec?.stop();
+    this.codec = null;
   }
 
   async add(name, data) {
     this.check();
-    if (!this.count++) {
+    this.count++;
+    if (this.count === 1) {
       // A batch with only one successful image must still return a PNG.
       this.first = { name, data };
       return;

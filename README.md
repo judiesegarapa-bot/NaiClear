@@ -4,21 +4,23 @@
 
 **简体中文** · [English](README.en.md)
 
-**这个项目只做一件事，清理 NovelAI 生成的 PNG 图片中的元数据。** 不提供提示词查看、参数提取、图片生成或其他工具。
+**NaiClear 只做一件事，清理 NovelAI 生成的 PNG 图片中的元数据。** 图片在本机处理，原图保留。工具不显示或导出提示词，也不上传图片。
 
-[打开网页版](https://judiesegarapa-bot.github.io/NaiClear/) · [下载 Windows 版](https://github.com/judiesegarapa-bot/NaiClear/releases/latest/download/NaiClear.exe) · [使用说明](使用说明.md)
+[打开网页版](https://judiesegarapa-bot.github.io/NaiClear/) · [下载 Windows 版](https://github.com/judiesegarapa-bot/NaiClear/releases/latest/download/NaiClear.exe) · [发布页](https://github.com/judiesegarapa-bot/NaiClear/releases/latest) · [使用说明](使用说明.md)
 
-网页版和 Windows 版都在本机处理图片，不上传原图，也不修改原文件。网页不接入分析脚本或第三方服务。
+## 选哪个版本
 
-## 怎么用
+| 使用场景 | 打开方式 | 清理结果 |
+| --- | --- | --- |
+| 快速清理 | 打开网页版，点击「清理并下载」 | 一张下载 PNG，多张打包成 ZIP |
+| 断网清理 | 用浏览器打开单文件版 `NaiClear.html` | 与网页版相同 |
+| 逐张查看标识、筛选或指定保存位置 | 在 64 位 Windows 上运行 `NaiClear.exe` | 将通过复查的 PNG 副本保存到「已清理」或指定目录 |
 
-拖入 PNG、文件夹或两者的组合。每个文件夹只处理第一层。两个版本都会自动复查副本。
+支持拖入多张 PNG、文件夹或两者的组合。每个文件夹只处理第一层。两个版本都会自动复查副本，遇到重名文件会自动编号。
 
-**网页版**　确认所选数量，点「清理并下载」。成功清理一张就下载 PNG，多张下载一个 ZIP，重名文件自动编号。如需再取一份，点「重新下载」。网页只提供默认清理，导入时仅显示数量，无逐图检测、标识、预览、勾选或模式切换。
+**网页版和离线 HTML**　导入后只显示数量和总大小。点击清理才开始处理，网页不显示逐图标识、预览或模式选项。单个 ZIP 需小于 4 GB。下载后可以点「重新下载」，或点「重新选择」释放结果。网页不接入分析脚本或第三方服务。
 
-单个 ZIP 需小于 4 GB。浏览器支持时，网页会将 ZIP 逐段写入站点私有临时空间。否则用浏览器管理的 Blob，可能占用更多内存。下载完成后点「重新选择」释放结果。异常关闭留下的临时文件会在下次打开网页时尝试清理。
-
-**Windows 版**　双击 `NaiClear.exe`，预览并勾选原图。默认全选可读取的图片。「只选有元数据的」勾选有隐藏或附加信息的图片，「只选有隐藏的」只勾选前者。点击「清理并另存」或按 **Ctrl + Enter**，保存到「已清理」或指定目录。
+**Windows 版**　默认勾选所有可处理的图片。「只选有元数据的」勾选有隐藏或附加信息的图片，「只选有隐藏的」只勾选前者。点「清理并另存」或按 **Ctrl + Enter** 保存。需要 .NET Framework 4.8。
 
 ## 清理会改变像素吗
 
@@ -57,7 +59,7 @@
 
 做两个中文版本，支持 PNG 和文件夹混合拖入，只处理文件夹第一层。全程在本机处理，禁止上传图片、记录图片内容或引入统计脚本。
 
-网页版做成能部署到 GitHub Pages 的静态网页。导入时只显示数量，不预检、不显示文件列表、标识、预览、勾选或模式选项。点击后按默认规则清理并下载，支持重新下载和重新选择。单图下载 PNG，多图打包为小于 4 GB 的 ZIP，支持中文文件名。优先分段写入浏览器私有临时空间，不可用时用 Blob。重新选择时释放结果，下次加载时清理异常关闭时遗留且已无页面使用的临时包。
+网页版做成能部署到 GitHub Pages 的静态网页，也能打包为单个离线 HTML。导入时只显示数量和总大小，不预检、不显示文件列表、标识、预览、勾选或模式选项。点击后按默认规则清理并下载，支持重新下载和重新选择。单图下载 PNG，多图打包为小于 4 GB 的 ZIP，支持中文文件名。优先分段写入浏览器私有临时空间，不可用时尽量通过数据流生成下载文件。重新选择时释放结果，下次加载时清理异常关闭时遗留且已无页面使用的临时包。
 
 Windows 版可双击运行，支持预览、批量勾选和另存指定目录。原图标识分为有隐藏信息、有附加信息、仅图片属性、未检出或无法判断。只将前两类计入可清理的元数据统计和“只选有元数据的”，另提供“只选有隐藏的”。仅 Windows 提供“像素完全不变”选项，跳过含隐写的图片。命令行支持 NaiClear.exe --clean INPUT OUTPUT_DIR [--exact]。
 
@@ -72,6 +74,14 @@ Windows 版可双击运行，支持预览、批量勾选和另存指定目录。
 提供完整源码、图标、README、0BSD 许可，以及覆盖两种模式、镜像、旋转、近乎不透明、16 位、调色板、交错、分辨率、重名和损坏图片的测试。运行测试并报告结果。
 ```
 
+## 批量处理
+
+两端都逐张清理。常见的非交错大图会分行检测、修改和复查，保留 PNG 滤镜计算所需的相邻行。交错、超窄等特殊布局仍可能需要完整像素缓冲区。内存较少的设备会更早启用分段处理。
+
+网页优先将 ZIP 逐段写入浏览器私有临时空间。离线打开时，部分浏览器会限制这个空间，工具会尽量用数据流生成下载文件。实际内存占用取决于图片大小和浏览器。
+
+Windows 版按列表位置加载缩略图。保存时先核对原图的 SHA-256 摘要，内容相同才会复用可用的检测结果。使用电池、系统繁忙或处理器核心较少时，程序会在图片之间短暂停顿。
+
 ## 源码和验证
 
 项目完全开源。网页源码在 [docs](docs/)，Windows 源码和图标生成脚本在 [src](src/)，测试在 [tests](tests/)。两个版本均无第三方运行时包。
@@ -83,7 +93,9 @@ node tests/web-core.mjs
 node --test tests/zip.mjs
 ```
 
-可选的浏览器测试需要本机 Chrome 和 `playwright-core`。运行 `node tests/browser-batch.mjs` 会生成 220 张合成图片，验证下载包并记录耗时和内存指标。加 `--count 5` 可快速测试。
+运行 `node build-web.mjs` 可打包单文件离线版 `NaiClear.html`，用新版浏览器双击打开即可清理。构建脚本不会覆盖已有文件，也可在命令后指定新文件名。
+
+可选的浏览器测试需要本机 Chrome 和 `playwright-core`。运行 `node tests/browser-batch.mjs` 会生成 220 张合成图片，验证下载包并记录耗时和页面脚本堆大小。该数值不含后台线程、浏览器进程或临时文件。加 `--count 5` 可快速测试。用 `node tests/browser-batch.mjs --html NaiClear.html --count 500` 可在断网的浏览器中检查单文件版。
 
 **Windows** 在 64 位 Windows 上使用 .NET Framework 4.8 和 Windows PowerShell 5.1。在项目根目录执行以下命令。
 
@@ -91,6 +103,7 @@ node --test tests/zip.mjs
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\scenarios.ps1 -Exe .\NaiClear.exe
 node tests/web-core.mjs --exe .\NaiClear.exe  # 可选，使用同一批测试图逐像素对比两端
+node tests/low-memory.mjs .\NaiClear.exe  # 大图、八种扫描方向、压缩和像素校验
 ```
 
 ## 许可
