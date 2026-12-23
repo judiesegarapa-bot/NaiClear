@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { crc32 } from "node:zlib";
-import { makeZip } from "../docs/zip.js";
+import { makeZip, ZipWriter } from "../docs/zip.js";
 
 // Cross-check the central directory and each local header against the source
 // byte ranges. A ZIP reader can use either to find entries.
@@ -10,6 +10,14 @@ async function unpack(entries) {
   const blob = makeZip(entries);
   assert.equal(blob.type, "application/zip");
   const zip = Buffer.from(await blob.arrayBuffer());
+  const writes = [];
+  const stream = new ZipWriter({ async write(bytes) {
+    assert.ok(bytes instanceof Uint8Array);
+    writes.push(Buffer.from(bytes));
+  } });
+  for (const entry of entries) await stream.add(entry);
+  await stream.finish();
+  assert.deepEqual(Buffer.concat(writes), zip);
   const end = zip.length - 22;
   assert.equal(zip.readUInt32LE(end), 0x06054b50);
   assert.equal(zip.readUInt16LE(end + 8), entries.length);
@@ -69,4 +77,103 @@ test("empty, malformed and oversized batches fail before generating the ZIP", ()
   assert.throws(() => makeZip(new Array(0xffff)), /数量/);
   const entry = { name: "a.png", data: new Uint8Array(1024 * 1024) };
   assert.throws(() => makeZip(new Array(4096).fill(entry)), /4 GB/);
+});
+
+test("stream emits each PNG before add resolves and supports reusing its buffer", async () => {
+  const chunks = [], entries = [];
+  let writing = false;
+  const stream = new ZipWriter({
+    async write(bytes) {
+      assert.equal(writing, false);
+      writing = true;
+      await Promise.resolve();
+      chunks.push(Buffer.from(bytes));
+      writing = false;
+    },
+    close() { assert.fail("caller owns close"); },
+    abort() { assert.fail("caller owns abort"); }
+  });
+  const data = new Uint8Array(257);
+  for (let i = 0; i < 5; ++i) {
+    data.fill(i + 1);
+    const entry = { name: "../🌿.png", data };
+    entries.push({ ...entry, data: data.slice() });
+    await stream.add(entry);
+    assert.equal(writing, false);
+    assert.deepEqual(chunks.at(-1), Buffer.from(data));
+  }
+  data.fill(0);
+  await stream.finish();
+  assert.equal(writing, false);
+  assert.deepEqual(Buffer.concat(chunks), Buffer.from(await makeZip(entries).arrayBuffer()));
+  await assert.rejects(stream.finish(), /结束/);
+  await assert.rejects(stream.add(entries[0]), /结束/);
+});
+
+test("stream backpressure rejects overlapping operations without corrupting the ZIP", async () => {
+  const entry = { name: "a.png", data: Uint8Array.of(1, 2, 3) };
+  const { promise, resolve } = Promise.withResolvers();
+  const chunks = [];
+  const stream = new ZipWriter({ async write(bytes) {
+    await promise;
+    chunks.push(Buffer.from(bytes));
+  } });
+  const pending = stream.add(entry);
+  await assert.rejects(stream.add(entry), /等待/);
+  await assert.rejects(stream.finish(), /等待/);
+  resolve();
+  await pending;
+  await stream.finish();
+  assert.deepEqual(Buffer.concat(chunks), Buffer.from(await makeZip([entry]).arrayBuffer()));
+});
+
+test("stream stops after a sink failure and leaves abort and close to the caller", async () => {
+  const entry = { name: "one.png", data: Uint8Array.of(8, 9) };
+  for (const failAt of [1, 2, 3, 4]) {
+    let writes = 0;
+    const stream = new ZipWriter({
+      async write() { if (++writes === failAt) throw new Error("sink failed"); },
+      close() { assert.fail("caller owns close"); },
+      abort() { assert.fail("caller owns abort"); }
+    });
+    await assert.rejects(async () => {
+      await stream.add(entry);
+      await stream.finish();
+    }, /sink failed/);
+    await assert.rejects(stream.finish(), /结束/);
+    await assert.rejects(stream.add(entry), /结束/);
+    assert.equal(writes, failAt);
+  }
+});
+
+test("stream rejects empty, malformed and ZIP64-size inputs before writing", async () => {
+  assert.throws(() => new ZipWriter({}), /无法写入/);
+  const sink = { write() { assert.fail("unexpected write"); } };
+  await assert.rejects(new ZipWriter(sink).finish(), /没有/);
+  await assert.rejects(new ZipWriter(sink).add(null), /无法打包/);
+  // Simulate a large entry exactly at the ZIP64 sentinel, including both
+  // headers, two copies of its one-byte name, and the end record.
+  const data = new Proxy(new Uint8Array(), { get(_, key) {
+    if (key === "length") return 0xffffffff - (30 + 46 + 2 + 22);
+    assert.fail("CRC must not be computed on oversized input");
+  } });
+  await assert.rejects(new ZipWriter(sink).add({ name: "x", data }), /4 GB/);
+});
+
+test("stream limits the entry count before writing the ZIP64 sentinel entry", async () => {
+  let writes = 0;
+  const stream = new ZipWriter({ write() { writes++; } });
+  const entry = { name: "image.png", data: new Uint8Array() };
+  for (let i = 0; i < 0xfffe; ++i) await stream.add(entry);
+  const before = writes;
+  await assert.rejects(stream.add(entry), /数量/);
+  assert.equal(writes, before);
+});
+
+test("stream batches a large directory without altering any local offsets", async () => {
+  const entries = Array.from({ length: 480 }, (_, i) => ({
+    name: "图".repeat(70) + i + ".png", data: Uint8Array.of(i, i >>> 8)
+  }));
+  const names = await unpack(entries);
+  assert.equal(names.length, entries.length);
 });

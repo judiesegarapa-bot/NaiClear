@@ -45,27 +45,29 @@ function uniqueName(input, used, counters) {
   return encoder.encode(name);
 }
 
-/** Package flat files from [{name: string, data: Uint8Array}] into a ZIP Blob. */
-export function makeZip(entries) {
-  if (!Array.isArray(entries) || entries.length === 0) throw new Error("没有可打包的图片。");
-  // Reserve the ZIP64 sentinel values. Check all lengths before computing CRCs.
-  if (entries.length >= 0xffff) throw new Error("图片数量过多，请分批下载。");
-  const used = new Set(), counters = new Map(), files = [];
-  let size = 22;
-  for (const entry of entries) {
+// Shared ZIP32 layout for the in-memory and streaming paths. This object
+// retains only file names, central directory records and byte counts.
+class Directory {
+  used = new Set();
+  counters = new Map();
+  records = [];
+  offset = 0;
+  size = 22; // Include the end record in every capacity check.
+
+  reserve(entry) {
+    if (this.records.length + 1 >= 0xffff) throw new Error("图片数量过多，请分批下载。");
     if (typeof entry?.name !== "string" || !(entry.data instanceof Uint8Array)) {
       throw new Error("无法打包，请检查图片名称和数据。");
     }
-    const name = uniqueName(entry.name, used, counters);
-    size += 30 + 46 + 2 * name.length + entry.data.length;
-    if (size >= 0xffffffff) throw new Error("压缩包达到 4 GB 上限，请分批下载。");
-    files.push({ name, data: entry.data });
+    const name = uniqueName(entry.name, this.used, this.counters);
+    this.size += 30 + 46 + 2 * name.length + entry.data.length;
+    if (this.size >= 0xffffffff) throw new Error("压缩包达到 4 GB 上限，请分批下载。");
+    return { name, data: entry.data };
   }
 
-  const parts = [], directory = [];
-  let offset = 0;
-  for (const { name, data } of files) {
-    const local = new DataView(new ArrayBuffer(30));
+  header({ name, data }) {
+    const bytes = new Uint8Array(30 + name.length);
+    const local = new DataView(bytes.buffer);
     local.setUint32(0, 0x04034b50, true);
     local.setUint16(4, 20, true);
     local.setUint16(6, 0x0800, true); // UTF-8
@@ -74,22 +76,95 @@ export function makeZip(entries) {
     local.setUint32(18, data.length, true);
     local.setUint32(22, data.length, true);
     local.setUint16(26, name.length, true);
-    parts.push(local.buffer, name, data);
+    bytes.set(name, 30);
 
-    const central = new DataView(new ArrayBuffer(46));
+    const record = new Uint8Array(46 + name.length);
+    const central = new DataView(record.buffer);
     central.setUint32(0, 0x02014b50, true);
     central.setUint16(4, 20, true);
-    new Uint8Array(central.buffer, 6, 26).set(new Uint8Array(local.buffer, 4));
-    central.setUint32(42, offset, true);
-    directory.push(central.buffer, name);
-    offset += 30 + name.length + data.length;
+    record.set(bytes.subarray(4, 30), 6);
+    central.setUint32(42, this.offset, true);
+    record.set(name, 46);
+    this.records.push(record);
+    this.offset += bytes.length + data.length;
+    return bytes;
   }
 
-  const end = new DataView(new ArrayBuffer(22));
-  end.setUint32(0, 0x06054b50, true);
-  end.setUint16(8, files.length, true);
-  end.setUint16(10, files.length, true);
-  end.setUint32(12, size - offset - 22, true);
-  end.setUint32(16, offset, true);
-  return new Blob(parts.concat(directory, end.buffer), { type: "application/zip" });
+  end() {
+    if (!this.records.length) throw new Error("没有可打包的图片。");
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, this.records.length, true);
+    end.setUint16(10, this.records.length, true);
+    end.setUint32(12, this.size - this.offset - 22, true);
+    end.setUint32(16, this.offset, true);
+    return new Uint8Array(end.buffer);
+  }
+}
+
+/** Package flat files from [{name: string, data: Uint8Array}] into a ZIP Blob. */
+export function makeZip(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) throw new Error("没有可打包的图片。");
+  if (entries.length >= 0xffff) throw new Error("图片数量过多，请分批下载。");
+  const directory = new Directory(), parts = [];
+  // Check all lengths before computing CRCs or creating a Blob.
+  const files = Array.from(entries, entry => directory.reserve(entry));
+  for (const file of files) parts.push(directory.header(file), file.data);
+  return new Blob(parts.concat(directory.records, directory.end()), { type: "application/zip" });
+}
+
+/** Await each add before reusing the PNG buffer. The caller owns close/abort. */
+export class ZipWriter {
+  #directory = new Directory();
+  #sink;
+  #busy = false;
+
+  constructor(sink) {
+    if (typeof sink?.write !== "function") throw new Error("无法写入压缩包。");
+    this.#sink = sink;
+  }
+
+  #begin() {
+    if (!this.#directory) throw new Error("压缩包写入已经结束。");
+    if (this.#busy) throw new Error("请等待上一次写入完成。");
+    this.#busy = true;
+  }
+
+  async add(entry) {
+    this.#begin();
+    try {
+      const file = this.#directory.reserve(entry);
+      await this.#sink.write(this.#directory.header(file));
+      await this.#sink.write(file.data);
+    } catch (error) {
+      // A partial local record cannot be recovered on a non-seekable sink.
+      this.#directory = null;
+      throw error;
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  async finish() {
+    this.#begin();
+    try {
+      const end = this.#directory.end();
+      // Avoid an asynchronous filesystem call per central directory record.
+      const block = new Uint8Array(65536);
+      let used = 0;
+      for (const record of this.#directory.records) {
+        if (used + record.length > block.length) {
+          await this.#sink.write(block.slice(0, used));
+          used = 0;
+        }
+        block.set(record, used);
+        used += record.length;
+      }
+      if (used) await this.#sink.write(block.subarray(0, used));
+      await this.#sink.write(end);
+    } finally {
+      this.#directory = null;
+      this.#busy = false;
+    }
+  }
 }

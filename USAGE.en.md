@@ -6,11 +6,20 @@
 
 Both versions process PNGs locally and leave your originals untouched. NaiClear checks for metadata markers without unpacking hidden prompts. It never uploads images.
 
-## Choose what to clean
+## Web app
 
-1. Drag PNGs and folders into the window together, or click **选择图片** (Choose images) or **选择文件夹** (Choose folder). Each import replaces the list. Only files directly inside each folder are included. You can also press **Ctrl+O** to open files or **Ctrl+V** to paste copied files. Support for pasting files and dropping folders varies by browser.
+1. Drop PNGs and folders into the window, or click **选择图片** (Choose images) or **选择文件夹** (Choose folder). Only the top level of each folder is included. Files with identical names and contents count once. Some browsers support pasting files with **Ctrl+V**.
+2. Check the file count, then click **清理并下载** (Clean and download) or press **Ctrl+Enter**. The web app uses default cleaning only. Import shows the count without a metadata scan, file list, labels, previews, checkboxes or mode selector.
+3. One verified copy downloads as `name-clean.png`. Multiple copies download in one ZIP with duplicate names numbered. Click **重新下载** (Download again) to retry. Once the download finishes, click **重新选择** (Choose again) to release the result and start a new batch.
+
+**Large batches** — Keep each ZIP under 4 GB. Where supported, the app streams the ZIP into private browser storage. Otherwise it uses browser-managed blobs, which can require more memory. Split batches if disk space or memory runs low. After an unexpected closure, the app attempts to reclaim abandoned temporary archives on your next visit.
+
+## Windows app
+
+1. Run `NaiClear.exe` on 64-bit Windows with .NET Framework 4.8. Drop PNGs or folders, press **Ctrl+O** to open files or **Ctrl+V** to paste copied files. Each import replaces the list, includes only the top level of each folder and removes duplicate paths.
 2. Click a row to preview the original. Click the preview to enlarge it, use the arrow keys to browse, and press **Esc** to close it.
 3. All readable images start checked. Adjust individual checkboxes or use **只选有元数据的** (Select images with metadata) for the first two categories below. **只选有隐藏的** (Select images with hidden data) picks only the first category.
+4. Choose a mode, then click **清理并另存** (Clean and save copies) or press **Ctrl+Enter**. The default folder is **已清理** beside the first original. Use **更改目录** (Change folder) to choose another location. The app numbers duplicate names. Click **打开结果文件夹** (Open results) or **定位副本** (Locate copy).
 
 | Original image label | Meaning |
 | --- | --- |
@@ -22,19 +31,14 @@ Both versions process PNGs locally and leave your originals untouched. NaiClear 
 
 The removable metadata count excludes images with only image properties.
 
-## Choose a mode
+## Pixel preservation
 
-- **推荐清理** (Recommended, default) clears known hidden data from the low bits of the alpha or RGB channels. Edits cover only the marker, length field, declared payload and recognized recovery data. The aim is a visually lossless result. Each affected channel value can change by 1, so pixel comparisons may show differences.
-- **像素完全不变** (Exact pixels) guarantees identical pixel values in each saved copy. Since the hidden data is part of the pixels, this mode skips marked images entirely and continues cleaning other files.
+- **推荐清理** (Recommended, always on web and the Windows default) clears known hidden data from the low bits of the alpha or RGB channels. Edits cover only the marker, length field, declared payload and recognized recovery data. The aim is a visually lossless result. Each affected channel value can change by 1, so pixel comparisons may show differences.
+- **像素完全不变** (Exact pixels, Windows only) preserves every pixel value in each saved copy. Since hidden data is part of the pixels, this mode skips marked images entirely and continues cleaning other files.
 
 When no known marker is found, both modes copy the original compressed pixel data (`IDAT`) byte for byte. Alpha values of 254 and 255 remain intact, even if they are the only values in the entire image. Removing metadata can still change file size.
 
-## Save verified copies
-
-Press **Ctrl+Enter** or use the button below. NaiClear checks each copy against the expected dimensions, image properties, pixel data and PNG structure. It checks for remaining markers after editing any pixels. Only copies that pass are saved. The list labels still describe the originals.
-
-- **Web** — Click **清理并下载 PNG** or **清理并下载 ZIP** (Clean and download). One verified copy downloads as `name-clean.png`. Multiple copies download in a single ZIP with duplicate names numbered. Use a current browser and split large batches if memory runs low or the ZIP approaches 4 GB.
-- **Windows** — Run `NaiClear.exe` on 64-bit Windows with .NET Framework 4.8. Click **清理并另存** (Clean and save copies). The default folder is **已清理** beside the first original. Use **更改目录** (Change folder) to choose another location. The app numbers duplicate names. Click **打开结果文件夹** (Open results) or **定位副本** (Locate copy).
+Both versions verify dimensions, image properties, pixel data and PNG structure, and check for remaining markers after editing pixels. Only copies that pass are saved.
 
 **Check filenames before sharing.** Copies can retain prompts or personal details from the original names.
 

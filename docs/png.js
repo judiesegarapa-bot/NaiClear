@@ -30,7 +30,7 @@ function parse(bytes) {
     signature.every((v, i) => bytes[i] === v), '不是有效的 PNG');
   requirePng(bytes.length <= maxBytes, '文件过大，最大 256 MB');
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const info = { extra: false, properties: false, parts: [], before: [], after: [], idats: [] };
+  const info = { extra: false, parts: [], before: [], after: [], idats: [] };
   let density = false, exif = null;
   let chunks = 0, endedData = false;
   for (let pos = 8; pos + 12 <= bytes.length;) {
@@ -83,7 +83,6 @@ function parse(bytes) {
       requirePng(!['acTL', 'fcTL', 'fdAT'].includes(type), '不支持 APNG 动画');
       requirePng(bytes[pos + 4] & 32, '无法识别的关键数据块');
       if (properties.has(type)) {
-        info.properties = true;
         if (type === 'pHYs') density = true;
       } else {
         info.extra = true;
@@ -100,21 +99,26 @@ function parse(bytes) {
 
 // Limit the amount fed to the zlib transform at once. Stop as soon as the
 // decompressor exceeds the exact number of bytes allowed by the PNG header.
-async function transform(parts, inflate, limit) {
+async function transform(parts, inflate, limit, consume) {
   const Codec = inflate ? globalThis.DecompressionStream : globalThis.CompressionStream;
   requirePng(Codec && globalThis.ReadableStream, '浏览器不支持本地压缩，请使用新版浏览器');
-  let part = 0, offset = 0;
+  const iterator = parts[Symbol.iterator]();
+  let part, offset = 0;
   const source = new ReadableStream({
     pull(controller) {
-      while (part < parts.length && offset >= parts[part].length) { ++part; offset = 0; }
-      if (part === parts.length) return controller.close();
-      const next = parts[part].subarray(offset, offset + 65536);
+      while (!part || offset === part.length) {
+        const item = iterator.next();
+        if (item.done) return controller.close();
+        part = item.value;
+        offset = 0;
+      }
+      const next = part.subarray(offset, offset + 65536);
       offset += next.length;
       controller.enqueue(next);
     }
   });
-  const chunks = [], buffer = inflate ? new Uint8Array(limit) : null;
-  let size = 0;
+  const chunks = [], buffer = inflate && !consume ? new Uint8Array(limit) : null;
+  let size = 0, mismatch = false;
   try {
     const stream = source.pipeThrough(new Codec('deflate'));
     const reader = stream.getReader();
@@ -125,7 +129,13 @@ async function transform(parts, inflate, limit) {
         await reader.cancel();
         throw new Error();
       }
-      if (inflate) buffer.set(value, size);
+      if (consume) {
+        if (!consume(value)) {
+          mismatch = true;
+          await reader.cancel();
+          break;
+        }
+      } else if (inflate) buffer.set(value, size);
       else chunks.push(value);
       size += value.length;
     }
@@ -133,6 +143,7 @@ async function transform(parts, inflate, limit) {
     throw new Error(inflate ? 'PNG 像素解压失败或数据超出尺寸' : 'PNG 压缩失败');
   }
   if (!inflate) return { chunks, size };
+  requirePng(!mismatch, '像素复查未通过');
   requirePng(size === limit, 'PNG 像素数据不完整');
   return buffer;
 }
@@ -143,16 +154,25 @@ function paeth(left, above, corner) {
   return a <= b && a <= c ? left : b <= c ? above : corner;
 }
 
-function unfilter(raw, pos, length, step, first) {
+function unfilter(raw, pos, length, step, prior, above) {
   const filter = raw[pos - 1];
   if (!filter) return;
   requirePng(filter <= 4, 'PNG 行滤镜无效');
-  for (let i = pos; i < pos + length; ++i) {
-    const left = i - pos >= step ? raw[i - step] : 0;
-    const above = first ? 0 : raw[i - length - 1];
-    const corner = first || i - pos < step ? 0 : raw[i - length - 1 - step];
-    raw[i] += filter === 1 ? left : filter === 2 ? above :
-      filter === 3 ? (left + above) >> 1 : paeth(left, above, corner);
+  const end = pos + length;
+  if (filter === 1 || (above < 0 && filter === 4)) {
+    for (let i = pos + step; i < end; ++i) raw[i] += raw[i - step];
+  } else if (above < 0) {
+    if (filter === 3) for (let i = pos + step; i < end; ++i) raw[i] += raw[i - step] >> 1;
+  } else if (filter === 2) {
+    for (let i = pos; i < end; ++i) raw[i] += prior[above++];
+  } else if (filter === 3) {
+    for (let i = pos; i < pos + step; ++i) raw[i] += prior[above++] >> 1;
+    for (let i = pos + step; i < end; ++i) raw[i] += (raw[i - step] + prior[above++]) >> 1;
+  } else {
+    for (let i = pos; i < pos + step; ++i) raw[i] += prior[above++];
+    for (let i = pos + step; i < end; ++i, ++above) {
+      raw[i] += paeth(raw[i - step], prior[above], prior[above - step]);
+    }
   }
 }
 
@@ -179,7 +199,7 @@ async function decode(bytes) {
   for (const { y, dy, cols, length, start } of passes) {
     let pos = start + 1;
     for (let row = y; row < height; row += dy, pos += length + 1) {
-      unfilter(raw, pos, length, step, row === y);
+      unfilter(raw, pos, length, step, raw, row === y ? -1 : pos - length - 1);
       if (color === 3 && palette.length < (3 << depth)) {
         for (let i = 0; i < cols * bits; i += bits) {
           const index = (raw[pos + (i >> 3)] >> (8 - depth - (i & 7))) & ((1 << depth) - 1);
@@ -288,15 +308,6 @@ function markers(image) {
   return found;
 }
 
-function describe(image, ranges) {
-  const { width, height, extra, properties } = image;
-  const alpha = ranges.some(r => !r.rgb), rgb = ranges.some(r => r.rgb);
-  const reason = ranges.find(r => r.reason)?.reason || '';
-  const type = ['灰度', '', 'RGB', '索引色', '灰度 + Alpha', '', 'RGBA'][image.color];
-  const format = image.bits + ' 位 ' + type;
-  return { width, height, format, hidden: alpha || rgb, extra, properties, alpha, rgb, canClean: !reason, reason };
-}
-
 function clear(image, ranges) {
   const { raw, channels } = image;
   for (const { rgb, order, end } of ranges) {
@@ -310,55 +321,96 @@ function clear(image, ranges) {
   }
 }
 
-// Reapply each original filter against the updated rows. Keep row padding,
-// pass layout and all non-target sample bytes unchanged.
-function refilter({ raw, passes, height, step }) {
-  const rows = new Uint8Array(raw.length);
+// Feed compression a few rows at a time instead of allocating a second frame.
+// Each group includes whole rows, with the original filter and Adam7 layout.
+function* refilter({ raw, passes, height, step }) {
   for (const { y, dy, length, start } of passes) {
-    let pos = start + 1;
-    for (let row = y; row < height; row += dy, pos += length + 1) {
-      const filter = rows[pos - 1] = raw[pos - 1];
-      if (!filter) {
-        rows.set(raw.subarray(pos, pos + length), pos);
-        continue;
+    const stride = length + 1, count = Math.ceil((height - y) / dy);
+    const group = Math.max(1, Math.floor(65536 / stride));
+    for (let row = 0; row < count; row += group) {
+      const base = start + row * stride;
+      const rows = new Uint8Array(Math.min(group, count - row) * stride);
+      for (let at = 0; at < rows.length; at += stride) {
+        const pos = base + at + 1, end = pos + length;
+        const filter = rows[at] = raw[pos - 1];
+        if (!filter) {
+          rows.set(raw.subarray(pos, end), at + 1);
+          continue;
+        }
+        const first = base + at === start;
+        for (let i = pos; i < end; ++i) {
+          const left = i - pos >= step ? raw[i - step] : 0;
+          const above = first ? 0 : raw[i - stride];
+          const corner = first || i - pos < step ? 0 : raw[i - stride - step];
+          const predictor = filter === 1 ? left : filter === 2 ? above :
+            filter === 3 ? (left + above) >> 1 : paeth(left, above, corner);
+          rows[i - base] = raw[i] - predictor;
+        }
       }
-      for (let i = pos; i < pos + length; ++i) {
-        const left = i - pos >= step ? raw[i - step] : 0;
-        const above = row === y ? 0 : raw[i - length - 1];
-        const corner = row === y || i - pos < step ? 0 : raw[i - length - 1 - step];
-        const predictor = filter === 1 ? left : filter === 2 ? above :
-          filter === 3 ? (left + above) >> 1 : paeth(left, above, corner);
-        rows[i] = raw[i] - predictor;
-      }
+      yield rows;
     }
   }
-  return rows;
+}
+
+// Check each reconstructed scanline before using it as a predictor. Previously
+// verified rows are identical to raw, so verification needs just one spare row.
+function verifyRows({ passes, raw, step }) {
+  const line = new Uint8Array(Math.max(...passes.map(p => p.length)) + 1);
+  let pass = 0, pos = 0, used = 0;
+  return bytes => {
+    for (let i = 0; i < bytes.length;) {
+      const { length, start } = passes[pass];
+      const take = Math.min(bytes.length - i, length + 1 - used);
+      line.set(bytes.subarray(i, i + take), used);
+      used += take;
+      i += take;
+      if (used <= length) break;
+      if (line[0] !== raw[pos]) return false;
+      unfilter(line, 1, length, step, raw, pos === start ? -1 : pos - length);
+      for (let j = 1; j <= length; ++j) if (line[j] !== raw[pos + j]) return false;
+      pos += length + 1;
+      if (pos === passes[pass + 1]?.start) ++pass;
+      used = 0;
+    }
+    return true;
+  };
+}
+
+function writeChunk(bytes, start, name, parts, size) {
+  const view = new DataView(bytes.buffer);
+  view.setUint32(start, size);
+  for (let i = 0; i < 4; ++i) bytes[start + 4 + i] = name.charCodeAt(i);
+  let pos = start + 8;
+  for (const part of parts) {
+    bytes.set(part, pos);
+    pos += part.length;
+  }
+  view.setUint32(pos, crc(bytes, start + 4, pos));
+  return pos + 4;
 }
 
 function makeChunk(name, parts, size) {
   const bytes = new Uint8Array(size + 12);
-  const view = new DataView(bytes.buffer);
-  view.setUint32(0, size);
-  for (let i = 0; i < 4; ++i) bytes[4 + i] = name.charCodeAt(i);
-  let pos = 8;
-  for (const part of parts) {
-    bytes.set(part, pos);
-    pos += part.length;
-  }
-  view.setUint32(pos, crc(bytes, 4, pos));
+  writeChunk(bytes, 0, name, parts, size);
   return bytes;
 }
 
-function assemble({ before, after }, idats) {
-  const parts = [signature, ...before, ...idats, ...after];
-  const size = parts.reduce((total, part) => total + part.length, 0);
+function assemble({ before, after, idats }, compressed) {
+  const length = parts => parts.reduce((total, part) => total + part.length, 0);
+  const dataSize = compressed ? compressed.size + 12 : length(idats);
+  const size = signature.length + length(before) + dataSize + length(after);
   requirePng(size <= maxBytes, '清理结果超出文件大小限制');
   const bytes = new Uint8Array(size);
   let pos = 0;
-  for (const part of parts) {
+  function copy(part) {
     bytes.set(part, pos);
     pos += part.length;
   }
+  copy(signature);
+  before.forEach(copy);
+  if (compressed) pos = writeChunk(bytes, pos, 'IDAT', compressed.chunks, compressed.size);
+  else idats.forEach(copy);
+  after.forEach(copy);
   return bytes;
 }
 
@@ -372,32 +424,27 @@ function sameChunks(a, b) {
   return a.length === b.length && a.every((part, i) => sameBytes(part, b[i]));
 }
 
-export async function inspect(bytes) {
-  const image = await decode(bytes);
-  return describe(image, markers(image));
-}
-
-export async function clean(bytes, { exact = false } = {}) {
+export async function clean(bytes) {
   const image = await decode(bytes);
   const ranges = markers(image);
-  const { hidden, reason } = describe(image, ranges);
-  if (exact && hidden) throw new Error('检测到隐藏数据，逐像素保留模式已跳过此图');
-  if (reason) throw new Error(reason);
-  let idats = image.idats;
+  const hidden = ranges.length > 0;
+  for (const { reason } of ranges) if (reason) throw new Error(reason);
+  let result;
   if (hidden) {
     clear(image, ranges);
-    const { chunks, size } = await transform([refilter(image)], false, maxBytes - 57);
-    idats = [makeChunk('IDAT', chunks, size)];
+    result = assemble(image, await transform(refilter(image), false, maxBytes - 57));
+  } else {
+    image.raw = null;
+    result = assemble(image);
   }
-  const result = assemble(image, idats);
   // Identical IHDR, palette, transparency and compressed IDAT chunks prove
   // identical decoded pixels for the unchanged path, even for 16-bit images.
-  const check = hidden ? await decode(result) : parse(result);
+  const check = parse(result);
   requirePng(!check.extra && check.width === image.width && check.height === image.height &&
     sameChunks(image.before, check.before) && sameChunks(image.after, check.after), '图像属性复查未通过');
   if (hidden) {
-    requirePng(sameBytes(image.raw, check.raw), '像素复查未通过');
-    requirePng(!markers(check).length, '复查仍发现隐藏数据');
+    await transform(check.parts, true, image.raw.length, verifyRows(image));
+    requirePng(!markers(image).length, '复查仍发现隐藏数据');
   } else {
     requirePng(sameChunks(image.idats, check.idats), '原始像素数据复查未通过');
   }

@@ -6,7 +6,10 @@ import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { parseArgs, promisify } from 'node:util';
 import { crc32, deflateSync, gzipSync, inflateSync } from 'node:zlib';
-import { inspect, clean } from '../docs/png.js';
+import * as cleaner from '../docs/png.js';
+
+assert.deepEqual(Object.keys(cleaner), ['clean']);
+const { clean } = cleaner;
 
 const { values: { input: localInput, output: localOutput, exe } } = parseArgs({
   options: { input: { type: 'string' }, output: { type: 'string' }, exe: { type: 'string' } }
@@ -99,17 +102,9 @@ function decode(chunks, w, h) {
 
 const normalize = n => (n & 254) | (n >>> 7);
 let valid = 0, invalid = 0;
-async function check(bytes, w, h, rgba, { alpha = false, rgb = false, extra = false,
-  properties = false, finalProperties = properties, kept = [], targets = new Set() } = {}) {
+async function check(bytes, w, h, rgba, { alpha = false, rgb = false, kept = [], targets = new Set() } = {}) {
   const original = Uint8Array.from(bytes);
   const input = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length);
-  const [channels, name] = { 0: [1, '灰度'], 2: [3, 'RGB'], 3: [1, '索引色'],
-    4: [2, '灰度 + Alpha'], 6: [4, 'RGBA'] }[input[25]];
-  const format = (input[24] * channels) + ' 位 ' + name;
-  const empty = { width: w, height: h, format, hidden: false, alpha: false, rgb: false, extra: false,
-    properties: finalProperties, canClean: true, reason: '' };
-  assert.deepEqual(await inspect(input), { ...empty, hidden: alpha || rgb, alpha, rgb, extra, properties });
-  assert.deepEqual(input, original);
   const output = await clean(input);
   assert.ok(output instanceof Uint8Array);
   const before = readChunks(original, true), after = readChunks(output);
@@ -118,14 +113,12 @@ async function check(bytes, w, h, rgba, { alpha = false, rgb = false, extra = fa
     [before[0].bytes, ...kept, chunk('IEND')]);
   assert.equal(after[1 + kept.length].name, 'IDAT');
   if (alpha || rgb) {
-    await assert.rejects(clean(input, { exact: true }));
     assert.ok(targets.size > 0);
   } else {
     assert.deepEqual(idats(after), idats(before));
-    assert.deepEqual(await clean(input, { exact: true }), output);
   }
   assert.deepEqual(input, original);
-  assert.deepEqual(await inspect(output), empty);
+  assert.deepEqual(await clean(output), output, 'cleaning again must leave the result unchanged');
   assert.equal(rgba.length, 4 * w * h);
   assert.deepEqual(decode(before, w, h), Array.from(rgba));
   const expected = Array.from(rgba, (n, i) => targets.has(i) ? normalize(n) : n);
@@ -203,7 +196,7 @@ async function image(orientation, { alpha = false, rgb = false, transparent = fa
   const kept = [gamma, profile, phys];
   const raw = filtered(samples, channels, interlaced);
   const bytes = png(W, H, gray ? 4 : rgba ? 6 : 2, raw, { chunks: [...kept, text], interlaced });
-  await check(bytes, W, H, pixels, { alpha, rgb, extra: true, properties: true, kept, targets });
+  await check(bytes, W, H, pixels, { alpha, rgb, kept, targets });
 }
 
 for (let i = 0; i < 8; i++) {
@@ -230,22 +223,21 @@ const exif = chunk('eXIf', Buffer.from(
   '49492a00080000000300' + '1a0105000100000032000000' + '1b010500010000003a000000' +
   '280103000100000002000000' + '00000000' + '48000000010000004800000001000000', 'hex'));
 const converted = chunk('pHYs', cat(uint(2835), uint(2835), Buffer.from([1])));
-for (const [chunks, tail, extra, kept, properties = kept.length > 0] of [
-  [[], [], false, []], [[phys], [], false, [phys]], [[text], [], true, []],
-  [[international, phys], [], true, [phys]], [[], [1, 2, 3], true, []],
-  [[gamma, profile, text, phys], [], true, [gamma, profile, phys]],
-  [[exif], [], true, [converted], false], [[phys, exif], [], true, [phys]],
-  [[exif, phys], [], true, [phys]], [[chunk('eXIf', [1, 2, 3])], [], true, []],
+for (const [chunks, tail, kept] of [
+  [[], [], []], [[phys], [], [phys]], [[text], [], []],
+  [[international, phys], [], [phys]], [[], [1, 2, 3], []],
+  [[gamma, profile, text, phys], [], [gamma, profile, phys]],
+  [[exif], [], [converted]], [[phys, exif], [], [phys]],
+  [[exif, phys], [], [phys]], [[chunk('eXIf', [1, 2, 3])], [], []],
 ]) {
-  await check(png(1, 1, 6, sample, { chunks, tail }), 1, 1, sample.subarray(1),
-    { extra, properties, finalProperties: kept.length > 0, kept });
+  await check(png(1, 1, 6, sample, { chunks, tail }), 1, 1, sample.subarray(1), { kept });
 }
 
 // Packed samples, row padding, unused palette entries and straight alpha at zero.
 const palette = chunk('PLTE', [1, 2, 3, 23, 24, 25, 11, 12, 13, 5, 6, 7]);
 const indexed = [palette, chunk('tRNS', [0, 127])], key = [chunk('tRNS', [0, 0])];
 await check(png(3, 1, 3, [0, 0x18], { depth: 2, chunks: [...indexed, text] }),
-  3, 1, [1, 2, 3, 0, 23, 24, 25, 127, 11, 12, 13, 255], { extra: true, kept: indexed });
+  3, 1, [1, 2, 3, 0, 23, 24, 25, 127, 11, 12, 13, 255], { kept: indexed });
 await check(png(3, 1, 0, [0, 0xa0], { depth: 1, chunks: key }),
   3, 1, [255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255], { kept: key });
 await check(png(2, 1, 4, [0, 70, 0, 128, 192]), 2, 1, [70, 70, 70, 0, 128, 128, 128, 192]);
@@ -263,19 +255,13 @@ for (const [type, raw, rgba] of [
   [6, [0, 0, 1, 10, 11, 254, 253, 255, 254], [1, 2571, 65277, 65534]],
 ]) {
   await check(png(1, 1, type, raw, { depth: 16, chunks: [text, phys] }), 1, 1, rgba,
-    { extra: true, properties: true, kept: [phys] });
+    { kept: [phys] });
 }
 
 // A marker can be identified even when its range cannot safely be edited.
-async function refused(bytes, rgb = false) {
+async function refused(bytes) {
   const original = Buffer.from(bytes);
-  const result = await inspect(bytes);
-  assert.equal(result.hidden, true);
-  assert.equal(result.rgb, rgb);
-  assert.equal(result.alpha, !rgb);
-  assert.equal(result.canClean, false);
-  assert.ok(result.reason.length > 0);
-  for (const exact of [true, false]) await assert.rejects(clean(bytes, { exact }));
+  await assert.rejects(clean(bytes), /隐藏数据/);
   assert.deepEqual(bytes, original);
   if (exe) desktopCases.push({ bytes, refused: true });
   invalid++;
@@ -291,7 +277,7 @@ for (const rgb of [true, false]) {
   for (const plane of [0, 1]) {
     const samples = Buffer.alloc(pixels.length * 2, 255);
     pixels.forEach((v, i) => { samples[2 * i + plane] = v; });
-    await refused(png(W, H, 6, filtered(samples, 8, 1), { depth: 16, interlaced: 1 }), rgb);
+    await refused(png(W, H, 6, filtered(samples, 8, 1), { depth: 16, interlaced: 1 }));
   }
   if (!rgb) {
     const indices = pixels.filter((_, i) => i % 4 === 3).map(n => n & 1);
@@ -310,7 +296,7 @@ for (const bytes of [
   png(1, 1, 6, [5, 1, 2, 3, 4]), png(1, 1, 6, [0, 1]), png(1, 1, 3, [0, 0]),
   png(1, 1, 3, [0, 4], { chunks: [palette] }),
 ]) {
-  for (const run of [inspect, clean]) await assert.rejects(async () => run(Uint8Array.from(bytes)));
+  await assert.rejects(clean(Uint8Array.from(bytes)));
   invalid++;
 }
 console.log('PASS synthetic PNG tests:', valid, 'valid,', invalid, 'rejected.');
@@ -342,7 +328,7 @@ if (exe) {
         assert.deepEqual(decode(result, test.w, test.h), test.expected, name);
       }
     }
-    console.log('PASS Windows and web parity:', desktopCases.length, 'cases in both modes.');
+    console.log('PASS web vs Windows default and Windows exact mode:', desktopCases.length, 'cases.');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
