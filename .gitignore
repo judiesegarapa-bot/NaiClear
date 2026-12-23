@@ -1,0 +1,25 @@
+# This workspace may also contain private input and output images.
+/*
+!/.gitignore
+!/.gitattributes
+!/LICENSE
+!/README.md
+!/使用说明.md
+!/build.ps1
+!/src/
+!/tests/
+!/docs/
+/src/*
+!/src/*.cs
+!/src/Window.xaml
+!/src/NaiClear.ico
+!/src/MakeIcon.ps1
+/tests/*
+!/tests/*.ps1
+!/tests/*.mjs
+/docs/*
+!/docs/.nojekyll
+!/docs/*.html
+!/docs/*.css
+!/docs/*.js
+!/docs/*.svg

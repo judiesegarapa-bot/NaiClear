@@ -1,0 +1,454 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace NaiClear
+{
+    internal sealed class Desktop
+    {
+        sealed class Row : INotifyPropertyChanged
+        {
+            internal Finding Item;
+            internal Action Changed;
+            internal bool Checked;
+            public string Name { get { return Item.Name; } }
+            public string Hint { get { return Item.Path; } }
+            public bool Valid { get { return Item.Error==null; } }
+            public string Status { get { return Item.Label; } }
+            public string MetadataStatus
+            {
+                get
+                {
+                    if (!Valid) return "无法判断";
+                    if (Item.Hidden) return "有隐藏信息";
+                    if (Item.Extra) return "有附加信息";
+                    return Item.Properties ? "仅图片属性" : "未检出";
+                }
+            }
+            public string MetadataColor { get { return !Valid ? "#A03424" : Item.Hidden ? "#9B460D" :
+                Item.Extra ? "#315F9C" : Item.Properties ? "#586675" : "#007361"; } }
+            public string MetadataBackground { get { return !Valid ? "#FFE3DE" : Item.Hidden ? "#FFEBD5" :
+                Item.Extra ? "#E5EFFF" : Item.Properties ? "#ECF0F4" : "#DCF5EB"; } }
+            public string MetadataHint
+            {
+                get
+                {
+                    if (!Valid) return "图片无法打开，不能判断";
+                    var kinds=new List<string>();
+                    if (Item.AlphaMarker) kinds.Add("透明通道隐写");
+                    if (Item.RgbMarker) kinds.Add("RGB 隐写");
+                    if (Item.Extra) kinds.Add("文件附加信息");
+                    if (Item.Properties) kinds.Add("图片属性");
+                    return kinds.Count==0 ? "原图未检出已知元数据" : "原图含"+String.Join("、",kinds);
+                }
+            }
+            public string Color { get { return !Valid || Item.SaveError!=null ? "#B73D2D" :
+                Item.Saved!=null ? "#007665" : "#617580"; } }
+            public BitmapSource Preview { get; set; }
+            public event PropertyChangedEventHandler PropertyChanged;
+            public bool Marked
+            {
+                get { return Valid && Checked; }
+                set
+                {
+                    if (value==Checked || !Valid) return;
+                    Checked=value;
+                    if (PropertyChanged!=null) PropertyChanged(this,new PropertyChangedEventArgs("Marked"));
+                    Changed();
+                }
+            }
+        }
+
+        public readonly Window Window;
+        readonly ListBox list;
+        readonly Button action;
+        readonly DispatcherTimer toastTimer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(1600) };
+        Row[] rows;
+        bool busy, finished, marking;
+        string dest;
+        int previewId;
+        T Get<T>(string key) where T:FrameworkElement { return (T)Window.FindName(key); }
+        Button Btn(string key) { return Get<Button>(key); }
+        TextBlock Label(string key) { return Get<TextBlock>(key); }
+        void Show(string key, bool yes) { Get<FrameworkElement>(key).Visibility=yes ? Visibility.Visible : Visibility.Collapsed; }
+        Finding Current { get { return list.SelectedItem==null ? null : ((Row)list.SelectedItem).Item; } }
+        IEnumerable<Finding> Marked { get { return rows.Where(r=>r.Marked).Select(r=>r.Item); } }
+        bool Large { get { return Get<Border>("PreviewOverlay").Visibility==Visibility.Visible; } }
+
+        public Desktop(string[] paths)
+        {
+            using (var xaml=Assembly.GetExecutingAssembly().GetManifestResourceStream("Window.xaml"))
+                Window=(Window)XamlReader.Load(xaml);
+            using (var icon=Assembly.GetExecutingAssembly().GetManifestResourceStream("NaiClear.ico"))
+            {
+                var frames=new IconBitmapDecoder(icon,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad).Frames;
+                Window.Icon=frames.OrderBy(f=>Math.Abs(f.PixelWidth-32)).First();
+                Get<Image>("Logo").Source=frames.OrderByDescending(f=>f.PixelWidth).First();
+            }
+            Window.Width=Math.Min(SystemParameters.WorkArea.Width,Window.Width);
+            Window.Height=Math.Min(SystemParameters.WorkArea.Height,Window.Height);
+            list=Get<ListBox>("Files");
+            action=Btn("Clean");
+            Get<Border>("DropSurface").MouseLeftButtonUp+=delegate { Pick(); };
+            Btn("Home").Click+=delegate {
+                list.ItemsSource=null;
+                rows=null;
+                Get<Image>("Thumb").Source=null;
+                previewId++;
+                Show("Toast",false);
+                Show("Welcome",true);
+                Show("Work",false);
+                Show("Offline",true);
+                Show("Actions",false);
+            };
+            Get<CheckBox>("All").Click+=delegate {
+                bool mark=rows.Any(r=>r.Valid && !r.Marked);
+                MarkWhere(f=>mark);
+            };
+            Btn("WithMetadata").Click+=delegate { MarkWhere(f=>f.HasMetadata); };
+            Btn("WithHidden").Click+=delegate { MarkWhere(f=>f.Hidden); };
+            Btn("Locate").Click+=delegate { if (Current!=null && Current.Saved!=null) OpenPath(Current.Saved,true); };
+            Btn("Open").Click+=delegate { OpenPath(dest,false); };
+            Get<Border>("ViewImage").MouseLeftButtonUp+=delegate { Preview(true); };
+            Get<Border>("PreviewOverlay").MouseLeftButtonUp+=delegate { Preview(false); };
+            Btn("ClosePreview").Click+=delegate { Preview(false); };
+            foreach (var id in new[] {"Pick","StartPick"}) Btn(id).Click += delegate { Pick(); };
+            foreach (var id in new[] {"Folder","StartFolder"}) Btn(id).Click += delegate {
+                string folder=ChooseFolder("选择包含 PNG 的文件夹，仅处理当前层。",null);
+                if (folder!=null) Start(new[] {folder});
+            };
+            Btn("Change").Click += delegate {
+                string folder=ChooseFolder("选择清理副本的保存目录。重名文件将自动编号。",
+                    Directory.Exists(dest) ? dest : Path.GetDirectoryName(dest));
+                if (folder!=null) { dest=folder; ResetOutput(); }
+            };
+            toastTimer.Tick += delegate { toastTimer.Stop(); Show("Toast",false); };
+            action.Click += delegate {
+                if (finished) OpenPath(dest,false); else Start(null);
+            };
+            list.SelectionChanged += delegate { Select(); };
+            Window.PreviewDragOver += (s,e) => {
+                bool yes=!busy && !Large && e.Data.GetDataPresent(DataFormats.FileDrop);
+                e.Effects=yes ? DragDropEffects.Copy : DragDropEffects.None;
+                Show("DropHint",yes);
+                e.Handled=true;
+            };
+            Window.PreviewDragLeave += delegate { Show("DropHint",false); };
+            Window.PreviewDrop += (s,e) => {
+                Show("DropHint",false);
+                e.Effects=DragDropEffects.None;
+                if (!busy && !Large && e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    string[] dropped=e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if (dropped!=null && dropped.Length>0)
+                    {
+                        e.Effects=DragDropEffects.Copy;
+                        Start(dropped);
+                    }
+                }
+                e.Handled=true;
+            };
+            Window.PreviewKeyDown += (s,e) => {
+                if (busy) return;
+                if (!Large && rows!=null && (e.Key==Key.Left || e.Key==Key.Right))
+                {
+                    int n=list.SelectedIndex+(e.Key==Key.Left ? -1 : 1);
+                    if (n>=0 && n<rows.Length) {list.SelectedIndex=n; list.ScrollIntoView(list.SelectedItem);}
+                    e.Handled=true;
+                    return;
+                }
+                if (Large)
+                {
+                    if (e.Key==Key.Escape) Preview(false);
+                    if (e.Key==Key.Left || e.Key==Key.Right)
+                    {
+                        int next=list.SelectedIndex+(e.Key==Key.Left ? -1 : 1);
+                        if (next>=0 && next<rows.Length && rows[next].Valid)
+                        {
+                            list.SelectedIndex=next;
+                            list.ScrollIntoView(list.SelectedItem);
+                            Preview(true);
+                        }
+                    }
+                    e.Handled=true;
+                    return;
+                }
+                if (Keyboard.Modifiers!=ModifierKeys.Control) return;
+                if (e.Key==Key.O) { Pick(); e.Handled=true; }
+                if (e.Key==Key.V)
+                {
+                    e.Handled=true;
+                    try
+                    {
+                        if (Clipboard.ContainsFileDropList()) Start(Clipboard.GetFileDropList().Cast<string>().ToArray());
+                        else Toast("请先在资源管理器中复制 PNG 文件或文件夹");
+                    }
+                    catch (Exception) { Toast("无法读取剪贴板，请直接拖入文件"); }
+                }
+                if (e.Key==Key.Enter && rows!=null && action.IsEnabled && !finished)
+                {
+                    e.Handled=true;
+                    Start(null);
+                }
+            };
+            Window.Closing += (s,e) => { if (busy) e.Cancel=true; };
+            if (paths.Length!=0) Window.Loaded += delegate { Start(paths); };
+        }
+
+        void OpenPath(string path,bool select)
+        {
+            try
+            {
+                if (select ? !File.Exists(path) : !Directory.Exists(path)) { Warn("文件或目录已被移动，请重新选择。"); return; }
+                Process.Start(new ProcessStartInfo("explorer.exe",(select ? "/select," : "")+"\""+path+"\"") {UseShellExecute=true});
+            }
+            catch (Exception ex) { Warn(ex.Message); }
+        }
+
+        void Toast(string text)
+        {
+            Label("Message").Text=text;
+            Show("Toast",true);
+            toastTimer.Stop();
+            toastTimer.Start();
+        }
+
+        void Preview(bool open)
+        {
+            var image=Get<Image>("LargeImage");
+            if (open && Current!=null && Current.Error==null)
+            {
+                image.Source=Get<Image>("Thumb").Source;
+                Label("PreviewName").Text="原图   "+(list.SelectedIndex+1)+" / "+rows.Length+"      ←  →  切换      "+Current.Name;
+                Show("PreviewOverlay",true);
+                return;
+            }
+            Show("PreviewOverlay",false);
+            image.Source=null;
+        }
+
+        void Warn(string message)
+        {
+            MessageBox.Show(Window,message,Window.Title,MessageBoxButton.OK,MessageBoxImage.Information);
+        }
+
+        void Pick()
+        {
+            var d=new OpenFileDialog { Title="选择一张或多张 PNG", Filter="PNG 图片|*.png", Multiselect=true };
+            if (d.ShowDialog(Window)==true) Start(d.FileNames);
+        }
+
+        string ChooseFolder(string description,string initial)
+        {
+            try { return FolderPicker.Choose(Window,description,initial); }
+            catch (Exception e) { Warn(e.Message); return null; }
+        }
+
+        static BitmapSource Thumbnail(Png image)
+        {
+            // Downsample while the straight pixels are still in memory. Keep only the small copy.
+            double scale=Math.Min(1,144.0/Math.Max(image.Width,image.Height));
+            int w=Math.Max(1,(int)Math.Round(image.Width*scale));
+            int h=Math.Max(1,(int)Math.Round(image.Height*scale));
+            var thumb=new byte[w*h*4];
+            for (int y=0;y<h;y++)
+            for (int x=0;x<w;x++)
+            {
+                int r=0,g=0,b=0,a=0;
+                for (int dy=0;dy<3;dy++)
+                for (int dx=0;dx<3;dx++)
+                {
+                    int sx=(int)(((6*x+dx*2+1)*(long)image.Width)/(6*w));
+                    int sy=(int)(((6*y+dy*2+1)*(long)image.Height)/(6*h));
+                    int pos=(sy*image.Width+sx)*4, alpha=image.Pixels[pos+3];
+                    a+=alpha;
+                    b+=image.Pixels[pos]*alpha;
+                    g+=image.Pixels[pos+1]*alpha;
+                    r+=image.Pixels[pos+2]*alpha;
+                }
+                int offset=(y*w+x)*4;
+                thumb[offset]=(byte)(b/(255*9));
+                thumb[offset+1]=(byte)(g/(255*9));
+                thumb[offset+2]=(byte)(r/(255*9));
+                thumb[offset+3]=(byte)(a/9);
+            }
+            var source=BitmapSource.Create(w,h,96,96,PixelFormats.Pbgra32,null,thumb,4*w);
+            source.Freeze();
+            return source;
+        }
+
+        bool SavedHere(Finding f)
+        {
+            return f.Saved!=null && String.Equals(Path.GetDirectoryName(f.Saved),dest,StringComparison.OrdinalIgnoreCase);
+        }
+
+        void MarkWhere(Func<Finding,bool> predicate)
+        {
+            marking=true;
+            foreach (var r in rows) r.Marked=predicate(r.Item);
+            marking=false;
+            ResetOutput();
+            if (list.SelectedItem==null || !((Row)list.SelectedItem).Marked)
+            {
+                var first=rows.FirstOrDefault(r=>r.Marked);
+                if (first!=null) { list.SelectedItem=first; list.ScrollIntoView(first); }
+            }
+        }
+
+        async void Start(string[] paths)
+        {
+            if (busy) return;
+            bool save=paths==null;
+            try
+            {
+                List<string> files=save ? Marked.Where(i=>!SavedHere(i)).Select(i=>i.Path).ToList() : Engine.Files(paths);
+                if (files.Count==0) { Warn("没有找到 PNG 图片。文件夹只检查当前层。"); return; }
+                busy=true;
+                Show("Toast",false);
+                Show("Busy",true);
+                Get<StackPanel>("Actions").IsEnabled=false;
+                Get<Grid>("Work").IsEnabled=false;
+                var progress=Get<ProgressBar>("Progress");
+                var status=Label("ProgressText");
+                string task=save ? "正在清理和复查" : "正在检查元数据标记";
+                status.Text=task+"   0 / "+files.Count;
+                progress.Maximum=files.Count;
+                progress.Value=0;
+                int selected=save ? list.SelectedIndex : 0;
+                var previews=new ConcurrentDictionary<string,BitmapSource>(StringComparer.OrdinalIgnoreCase);
+                var results=await Task.Run(()=>Engine.Batch(files,save ? dest : null,true,n=>{
+                    Window.Dispatcher.BeginInvoke(new Action(()=>{
+                        progress.Value=n;
+                        status.Text=task+"   "+n+" / "+files.Count;
+                    }));
+                },(f,image)=>previews[f.Path]=Thumbnail(image)));
+                if (!save)
+                {
+                    dest=Path.Combine(Path.GetDirectoryName(files[0]),"已清理");
+                    selected=Math.Max(0,Array.FindIndex(results,i=>i.Error==null));
+                    rows=results.Select(item=>new Row{ Item=item, Checked=item.Error==null, Changed=ResetOutput }).ToArray();
+                }
+                else
+                {
+                    var changed=results.ToDictionary(f=>f.Path,StringComparer.OrdinalIgnoreCase);
+                    foreach (var row in rows)
+                    {
+                        Finding result;
+                        if (changed.TryGetValue(row.Item.Path,out result)) row.Item=result;
+                    }
+                    var firstFailure=Array.FindIndex(rows,r=>changed.ContainsKey(r.Item.Path) && r.Item.Saved==null);
+                    if (firstFailure>=0) selected=firstFailure;
+                    else if (selected<0 || !rows[selected].Marked) selected=Array.FindIndex(rows,r=>r.Marked);
+                }
+                foreach (var row in rows)
+                {
+                    BitmapSource thumb;
+                    if (previews.TryGetValue(row.Item.Path,out thumb)) row.Preview=thumb;
+                }
+                Show("Welcome",false);
+                Show("Offline",false);
+                Show("Actions",true);
+                Show("Work",true);
+                Label("Count").Text="原图  "+rows.Length+" 张";
+                int valid=rows.Count(r=>r.Valid);
+                int present=rows.Count(r=>r.Valid && r.Item.HasMetadata);
+                int hidden=rows.Count(r=>r.Valid && r.Item.Hidden);
+                Label("Stats").Text="有元数据 "+present+"（含隐藏 "+hidden+"） · 未检出 "+(valid-present)+
+                    (valid<rows.Length ? "   ·   无法判断 "+(rows.Length-valid)+" 张" : "");
+                Btn("WithMetadata").IsEnabled=present!=0;
+                Btn("WithHidden").IsEnabled=hidden!=0;
+                list.ItemsSource=null;
+                list.ItemsSource=rows;
+                list.SelectedIndex=selected;
+                list.ScrollIntoView(list.SelectedItem);
+                ResetOutput();
+                if (save)
+                {
+                    int count=results.Count(i=>i.Saved!=null);
+                    Toast("本次已保存并复查 "+count+" 张"+(count<results.Length ? "，失败 "+(results.Length-count)+" 张" : ""));
+                }
+            }
+            catch (Exception e) { Warn(e.GetBaseException().Message); }
+            finally
+            {
+                busy=false;
+                Show("Busy",false);
+                Get<StackPanel>("Actions").IsEnabled=true;
+                Get<Grid>("Work").IsEnabled=true;
+            }
+        }
+
+        void ResetOutput()
+        {
+            if (marking || rows==null) return;
+            int count=Marked.Count(), saved=Marked.Count(SavedHere), todo=count-saved;
+            int failed=rows.Count(r=>!r.Valid || r.Item.SaveError!=null);
+            Get<CheckBox>("All").IsChecked=count==0 ? false : count==rows.Count(r=>r.Valid) ? true : (bool?)null;
+            Get<CheckBox>("All").IsEnabled=rows.Any(r=>r.Valid);
+            action.IsEnabled=count>0;
+            finished=count>0 && todo==0;
+            action.Content=finished ? "打开结果文件夹" : todo==0 ? "清理并另存" : "清理并另存 "+todo+" 张";
+            action.Tag=finished ? "\uED25" : "\uE74E";
+            action.ToolTip=finished ? "查看已通过复查的副本" : "仅处理已勾选且尚未保存的图片  Ctrl+Enter";
+            Show("Open",!finished && rows.Any(r=>SavedHere(r.Item)));
+            Label("Summary").Text=(count==0 ? "请勾选要处理的图片" : finished ? "已保存并复查 "+saved+" 张，原图已保留" :
+                "已选 "+count+" 张"+(saved>0 ? "，其中 "+saved+" 张已保存" : "，保留原图并自动复查副本"))+
+                (failed==0 ? "" : "   ·   "+failed+" 张失败");
+            Label("Summary").ToolTip=Label("Summary").Text;
+            Label("Dest").Text="保存到   "+dest;
+            Label("Dest").ToolTip=dest;
+        }
+
+        async void Select()
+        {
+            int token=++previewId;
+            var item=Current;
+            if (item==null) return;
+            Label("FileName").Text=item.Name;
+            Label("FileName").ToolTip=item.Path;
+            Label("Info").Text=item.Error!=null ? "无法打开图片" : "原图预览   ·   "+item.Width+" × "+item.Height;
+            Label("Source").Text=item.Saved==null ? item.Label : "副本已复查，未检出已知元数据";
+            Label("MetadataInfo").Text=((Row)list.SelectedItem).MetadataHint;
+            Label("Notice").Text=item.Error ?? item.SaveError;
+            Show("Notice",!String.IsNullOrEmpty(Label("Notice").Text));
+            Show("Locate",item.Saved!=null);
+            Btn("Locate").ToolTip=item.Saved;
+            var thumb=Get<Image>("Thumb");
+            thumb.Source=((Row)list.SelectedItem).Preview;
+            if (item.Error!=null) return;
+            try
+            {
+                // Keep only the current picture at full preview size, even in a large batch.
+                await Task.Delay(80);
+                if (token!=previewId) return;
+                var source=await Task.Run(()=>{
+                    var pic=Png.Load(item.Path);
+                    BitmapSource image=BitmapSource.Create(pic.Width,pic.Height,96,96,PixelFormats.Bgra32,null,pic.Pixels,pic.Width*4);
+                    double scale=2400.0/Math.Max(pic.Width,pic.Height);
+                    if (scale<1) image=new TransformedBitmap(image,new ScaleTransform(scale,scale));
+                    image.Freeze();
+                    return image;
+                });
+                if (token!=previewId) return;
+                thumb.Source=source;
+                if (Large) Get<Image>("LargeImage").Source=source;
+            }
+            catch (Exception) { if (token==previewId) Toast("大图加载失败，请确认原图仍在原位置"); }
+        }
+
+    }
+}

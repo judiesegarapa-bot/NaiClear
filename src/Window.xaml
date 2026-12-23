@@ -1,0 +1,216 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NAI 清理助手" Width="1060" Height="735" MinWidth="830" MinHeight="575"
+        WindowStartupLocation="CenterScreen" FontFamily="Microsoft YaHei UI" FontSize="14"
+        Foreground="#162E37" Background="#F4F7F9" AllowDrop="True" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Muted" Color="#617580"/>
+    <SolidColorBrush x:Key="Teal" Color="#006F64"/>
+    <Style TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="Foreground" Value="#294650"/>
+      <Setter Property="BorderBrush" Value="#CFDBDF"/>
+      <Setter Property="Padding" Value="16,8"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Box" Background="{TemplateBinding Background}" CornerRadius="7"
+                    Padding="{TemplateBinding Padding}" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}">
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <TextBlock x:Name="Glyph" FontFamily="Segoe MDL2 Assets" FontSize="15"
+                           VerticalAlignment="Center" Margin="0,0,7,0" Text="{TemplateBinding Tag}"/>
+                <ContentPresenter VerticalAlignment="Center"/>
+              </StackPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Tag" Value="{x:Null}"><Setter TargetName="Glyph" Property="Visibility" Value="Collapsed"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#00AD99"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="#0FA18B"/>
+                <Setter TargetName="Box" Property="Opacity" Value=".85"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Box" Property="Opacity" Value=".68"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value=".46"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="Background" Value="#007B6B"/>
+      <Setter Property="BorderBrush" Value="#007B6B"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="23,10"/>
+    </Style>
+    <Style x:Key="Small" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Padding" Value="12,6"/>
+    </Style>
+    <Style TargetType="ListBoxItem">
+      <Setter Property="Padding" Value="8,7"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Margin" Value="0,1"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <Border x:Name="Row" CornerRadius="6" Padding="{TemplateBinding Padding}" Background="Transparent">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#F0F5F8"/></Trigger>
+              <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="#DEF4EE"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Grid Background="#F4F7F9">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+    <Border Background="White" Padding="25,16" BorderBrush="#DFE7EA" BorderThickness="0,0,0,1">
+      <DockPanel>
+        <Image x:Name="Logo" Width="42" Height="42" RenderOptions.BitmapScalingMode="HighQuality"/>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" x:Name="Actions" Visibility="Collapsed">
+          <Button x:Name="Pick" Tag="&#xEB9F;" Content="换图片" Style="{StaticResource Small}" ToolTip="换一批图片  Ctrl+O"/>
+          <Button x:Name="Folder" Tag="&#xED25;" Content="换文件夹" Style="{StaticResource Small}" Margin="8,0"/>
+          <Button x:Name="Home" Tag="&#xE80F;" Style="{StaticResource Small}" Padding="10,7,3,7" ToolTip="返回首页，不删除任何文件" AutomationProperties.Name="返回首页"/>
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" x:Name="Offline">
+          <Path Stroke="#007B6B" StrokeThickness="1.5" StrokeLineJoin="Round" Data="M3 7H15V16H3Z M5 7V5A4 4 0 0 1 13 5V7 M9 10V13"/>
+          <TextBlock Text="仅在本机处理" Margin="8,0,0,0" Foreground="{StaticResource Teal}" FontSize="13"/>
+        </StackPanel>
+        <StackPanel Margin="12,0,0,0" VerticalAlignment="Center" Orientation="Horizontal">
+          <TextBlock Text="NAI 清理助手" FontSize="19" FontWeight="Bold" VerticalAlignment="Center"/>
+          <TextBlock Text="NovelAI  /  PNG 元数据清理" FontSize="13" Margin="15,3,0,0" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <Grid Grid.Row="1" x:Name="Welcome" Margin="26,26,26,22">
+      <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Border Background="White" CornerRadius="16" x:Name="DropSurface" Cursor="Hand" ToolTip="点击空白区域也可以选择图片"/>
+      <Rectangle RadiusX="16" RadiusY="16" Stroke="#97BFB9" StrokeThickness="1.5" StrokeDashArray="5 4" IsHitTestVisible="False"/>
+      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+        <Viewbox Width="160" Height="120" Margin="0,0,0,12" IsHitTestVisible="False">
+          <Canvas Width="160" Height="120">
+            <Ellipse Width="142" Height="104" Canvas.Left="8" Canvas.Top="11" Fill="#EBF7F3"/>
+            <Rectangle Width="76" Height="75" RadiusX="10" RadiusY="10" Canvas.Left="36" Canvas.Top="30" Fill="#B2E0D5">
+              <Rectangle.RenderTransform><RotateTransform Angle="-13"/></Rectangle.RenderTransform>
+            </Rectangle>
+            <Rectangle Width="84" Height="70" Canvas.Left="42" Canvas.Top="30" Fill="#FFFFFF" Stroke="#127C72" StrokeThickness="2.8" RadiusX="10" RadiusY="10"/>
+            <Path Data="M51 84L73 58 91 79 101 67 117 84V91H51Z" Fill="#4CB59F"/>
+            <Path Data="M84 91L102 68 117 85V91Z" Fill="#057967"/>
+            <Ellipse Width="12" Height="12" Fill="#F4AF54" Canvas.Left="88" Canvas.Top="46"/>
+            <Path Data="M125 7Q128 25 145 28Q128 31 125 50Q122 31 104 28Q122 25 125 7Z" Fill="#007B6B" Stroke="White" StrokeThickness="3"/>
+            <Path Data="M22 51Q23 60 32 61Q23 62 22 71Q21 62 12 61Q21 60 22 51Z" Fill="#58BFA9"/>
+          </Canvas>
+        </Viewbox>
+        <TextBlock Text="拖入多张 PNG 或整个文件夹" FontWeight="Bold" FontSize="26" HorizontalAlignment="Center" IsHitTestVisible="False"/>
+        <TextBlock Text="图片和文件夹可以一起拖入，重复文件只处理一次" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" Margin="0,10,0,24" IsHitTestVisible="False"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+          <Button x:Name="StartPick" Tag="&#xEB9F;" Style="{StaticResource Primary}" Content="选择图片" Width="142" ToolTip="Ctrl+O"/>
+          <Button x:Name="StartFolder" Tag="&#xED25;" Margin="12,0,0,0" Content="选择文件夹" Width="142"/>
+        </StackPanel>
+        <TextBlock Text="也可以在资源管理器中复制文件，按 Ctrl + V 粘贴" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" Margin="0,18,0,0" FontSize="12" IsHitTestVisible="False"/>
+      </StackPanel>
+      <TextBlock Grid.Row="1" Foreground="{StaticResource Muted}" FontSize="13" HorizontalAlignment="Center"
+                 Margin="0,19,0,0" Text="清除文件信息和已知通道隐写    ·    保留原图    ·    自动复查副本"/>
+    </Grid>
+    <Grid Grid.Row="1" x:Name="Work" Visibility="Collapsed">
+      <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid Margin="20,18">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="41*" MinWidth="280"/><ColumnDefinition Width="14"/><ColumnDefinition Width="59*"/></Grid.ColumnDefinitions>
+        <Border Background="White" BorderBrush="#DDE5EA" BorderThickness="1" CornerRadius="11" Padding="7,0,7,7">
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Top" Margin="9,15,8,7">
+              <DockPanel>
+                <CheckBox x:Name="All" DockPanel.Dock="Right" VerticalAlignment="Center" VerticalContentAlignment="Center" Content="全选" Cursor="Hand" FontSize="13" ToolTip="全选或取消全选"/>
+                <TextBlock x:Name="Count" FontWeight="Bold" FontSize="16"/>
+              </DockPanel>
+              <TextBlock x:Name="Stats" Foreground="#415962" FontSize="13" Margin="0,6,0,10" TextWrapping="Wrap"/>
+              <StackPanel Orientation="Horizontal">
+                <Button x:Name="WithMetadata" Content="只选有元数据的" ToolTip="勾选所有带已知隐写、文件附加信息或图片属性的原图" Style="{StaticResource Small}" Padding="10,5"/>
+                <Button x:Name="WithHidden" Content="只选有隐藏的" ToolTip="勾选发现透明通道或 RGB 隐写标记的原图" Style="{StaticResource Small}" Padding="10,5" Margin="8,0,0,0"/>
+              </StackPanel>
+            </StackPanel>
+            <ListBox x:Name="Files" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Background="Transparent" VirtualizingPanel.VirtualizationMode="Recycling">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel ToolTip="{Binding Hint}">
+                    <CheckBox IsChecked="{Binding Marked,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Valid}" VerticalAlignment="Center" Cursor="Hand" Margin="1,0,10,0" AutomationProperties.Name="{Binding Name}" ToolTip="勾选要清理的图片"/>
+                    <Border Width="43" Height="46" Background="#EBF0F2" CornerRadius="5" Margin="0,0,10,0">
+                      <Image Source="{Binding Preview}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                    </Border>
+                    <StackPanel VerticalAlignment="Center">
+                      <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontSize="13"/>
+                      <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                        <Border Background="{Binding MetadataBackground}" CornerRadius="4" Padding="6,2" Margin="0,0,9,0" ToolTip="{Binding MetadataHint}">
+                          <TextBlock Text="{Binding MetadataStatus}" Foreground="{Binding MetadataColor}" FontSize="12" FontWeight="SemiBold"/>
+                        </Border>
+                        <TextBlock Text="{Binding Status}" Foreground="{Binding Color}" FontSize="12" VerticalAlignment="Center"/>
+                      </StackPanel>
+                    </StackPanel>
+                  </DockPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </DockPanel>
+        </Border>
+        <Border Grid.Column="2" Background="White" BorderBrush="#DDE5EA" BorderThickness="1" CornerRadius="11" Padding="19,17,16,13">
+          <DockPanel>
+            <DockPanel DockPanel.Dock="Top">
+              <Button x:Name="Locate" DockPanel.Dock="Right" Content="定位副本" Tag="&#xED25;" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="8,0,0,0" Visibility="Collapsed"/>
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock x:Name="FileName" TextTrimming="CharacterEllipsis" FontSize="16" FontWeight="Bold"/>
+                <TextBlock x:Name="Info" Margin="0,5,0,0" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" FontSize="12"/>
+              </StackPanel>
+            </DockPanel>
+            <TextBlock x:Name="MetadataInfo" DockPanel.Dock="Top" Foreground="#315568" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap"/>
+            <TextBlock x:Name="Notice" DockPanel.Dock="Top" Foreground="#A1581F" FontSize="12" Margin="0,9,0,0" TextWrapping="Wrap"/>
+            <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+              <TextBlock DockPanel.Dock="Right" Foreground="{StaticResource Muted}" FontSize="12" Text="点击放大    ·    ←  →  切换"/>
+              <TextBlock x:Name="Source" Foreground="{StaticResource Teal}" FontSize="13" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+            <Border Background="#F2F5F6" CornerRadius="8" Margin="0,12,0,0" Cursor="Hand" x:Name="ViewImage" ToolTip="点击预览大图">
+              <Image x:Name="Thumb" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+            </Border>
+          </DockPanel>
+        </Border>
+      </Grid>
+      <Border Grid.Row="1" Background="White" BorderBrush="#DFE7EA" BorderThickness="0,1,0,0" Padding="24,14">
+        <DockPanel>
+          <Button x:Name="Clean" DockPanel.Dock="Right" Style="{StaticResource Primary}" MinWidth="165" Content="清理并另存" Tag="&#xE74E;"/>
+          <Button x:Name="Change" DockPanel.Dock="Right" Content="更改目录" Margin="8,0,14,0" Style="{StaticResource Small}" VerticalAlignment="Center"/>
+          <Button x:Name="Open" DockPanel.Dock="Right" Content="打开目录" Tag="&#xED25;" Margin="8,0,0,0" Style="{StaticResource Small}" VerticalAlignment="Center" Visibility="Collapsed"/>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock x:Name="Summary" Foreground="{StaticResource Teal}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="Dest" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource Muted}"/>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+    </Grid>
+    <Border Grid.Row="1" x:Name="Busy" Background="#F4F7F9" Visibility="Collapsed">
+      <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Width="330">
+        <TextBlock x:Name="ProgressText" HorizontalAlignment="Center" Margin="0,0,0,16" FontSize="17" FontWeight="SemiBold"/>
+        <ProgressBar x:Name="Progress" Height="7" Foreground="#007B6B" BorderThickness="0" Background="#DFE9EB"/>
+      </StackPanel>
+    </Border>
+    <Border Grid.RowSpan="2" x:Name="PreviewOverlay" Background="#ED11232B" Visibility="Collapsed" Cursor="Hand">
+      <DockPanel Margin="16">
+        <DockPanel DockPanel.Dock="Top" Margin="6,0,0,12">
+          <Button x:Name="ClosePreview" DockPanel.Dock="Right" Tag="&#xE711;" Content="关闭  Esc" Style="{StaticResource Small}"/>
+          <TextBlock x:Name="PreviewName" Foreground="White" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+        <Image x:Name="LargeImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+      </DockPanel>
+    </Border>
+    <Border Grid.RowSpan="2" x:Name="DropHint" Background="#EAEEFCF9" BorderThickness="2" BorderBrush="#179880" Visibility="Collapsed" IsHitTestVisible="False">
+      <TextBlock Text="松开鼠标，载入这批 PNG 图片" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource Teal}" FontSize="22" FontWeight="Bold"/>
+    </Border>
+    <Border Grid.RowSpan="2" x:Name="Toast" Visibility="Collapsed" Background="#EB173942" Padding="20,11" HorizontalAlignment="Center" VerticalAlignment="Bottom" CornerRadius="10" Margin="8,0,8,94" IsHitTestVisible="False">
+      <TextBlock x:Name="Message" Foreground="White" TextAlignment="Center" TextWrapping="Wrap"/>
+    </Border>
+  </Grid>
+</Window>
