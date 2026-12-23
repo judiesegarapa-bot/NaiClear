@@ -8,9 +8,9 @@
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#f6f8f8">
   <title>NaiClear · NovelAI 元数据清理</title>
-  <link rel="icon" href="./logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./style.css">
-  <script type="module" src="./app.js"></script>
+  <link rel="icon" href="./logo.svg?v=1.1.0" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css?v=1.1.0">
+  <script type="module" src="./app.js?v=1.1.0"></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -27,7 +27,7 @@
   </svg>
   <header>
     <nav>
-      <a class="brand" href="./"><img src="./logo.svg" width="36" height="36" alt="">NaiClear</a>
+      <a class="brand" href="./"><img src="./logo.svg?v=1.1.0" width="36" height="36" alt="">NaiClear</a>
       <a class="repo" href="https://github.com/judiesegarapa-bot/NaiClear" target="_blank" rel="noopener"><svg><use href="#code"/></svg>GitHub</a>
       <a class="btn compact" href="https://github.com/judiesegarapa-bot/NaiClear/releases/latest/download/NaiClear.exe"><svg><use href="#download"/></svg>Windows 版</a>
     </nav>
@@ -39,9 +39,13 @@
     </div>
     <input id="files" type="file" accept=".png,image/png" multiple hidden>
     <input id="directory" type="file" webkitdirectory multiple hidden>
+    <div class="mode">
+      <p><strong id="modeName">推荐清理</strong>保留位深、DPI、透明通道和色彩配置</p>
+      <label><input type="checkbox" id="exact" autocomplete="off">像素完全不变（跳过有隐写的图片）</label>
+    </div>
     <section id="intro" class="surface">
       <div id="drop">
-        <img class="illustration" src="./pictures.svg" alt="" width="256" height="160">
+        <img class="illustration" src="./pictures.svg?v=1.1.0" alt="" width="256" height="160">
         <h2>拖入 PNG 图片或文件夹</h2>
         <p>支持批量清理，单图下载 PNG，多图下载 ZIP<span class="shortcut"> · <kbd>Ctrl</kbd> + <kbd>V</kbd> 粘贴文件</span></p>
         <div class="buttons">
@@ -78,7 +82,7 @@
         </div>
       </div>
       <div class="result">
-        <p id="selection"></p>
+        <p id="selection" aria-live="polite"></p>
         <button class="primary" id="clean"><svg><use href="#download"/></svg><span></span></button>
       </div>
     </section>
@@ -86,9 +90,10 @@
     <noscript>需要启用 JavaScript 才能在本机处理图片。</noscript>
     <details>
       <summary>清理范围与限制<svg><use href="#arrow"/></svg></summary>
-      <p>仅处理静态 PNG，每通道最多 8 位，每张不超过 256 MB 和 4000 万像素。选择文件夹只处理第一层。大批量图片请根据设备内存分批处理。</p>
-      <p>程序移除 PNG 附加信息及已知的透明通道、RGB 隐写。它只检查标记，不解读或导出提示词。仅图片属性包括物理分辨率、色彩配置等，也会一并移除。移除色彩配置可能改变显示效果。</p>
-      <p>透明度均为 254 或 255 时会转为不透明图片。清理隐写时对应通道的数值最多变化 1。未检出只表示未发现支持的标记，不能排除未知隐写或可见水印。分享前请检查保留的文件名。</p>
+      <p>支持每通道 1 至 16 位的静态 PNG，包括 32 位 RGBA 图片。每张不超过 256 MB 和 4000 万像素。文件夹只处理第一层，大批量图片可分批处理。</p>
+      <p>清理会移除文本、EXIF 和文件末尾的附加数据等信息，保留原始尺寸、位深、透明通道、物理分辨率和色彩配置。若只有 EXIF 记录了有效的 DPI，会将它换算为 PNG 的物理分辨率。仅含图片属性的文件不计入“有元数据”。</p>
+      <p>推荐清理会检查透明通道和 RGB 中的已知隐写标记，不解读或导出提示词。没有标记时直接保留原始压缩像素数据。有标记时仅修改隐写范围内的最低位，单个通道的数值最多变化 1。勾选“像素完全不变”会跳过有隐写的图片。</p>
+      <p>含隐写的每通道 16 位图、索引色图及无法安全确定清理范围的图片会自动跳过。移除 EXIF 可能改变部分看图软件的显示方向。未知隐写、可见水印及 ICC 配置中的署名可能保留。分享前请检查文件名。</p>
     </details>
   </main>
   <footer>

@@ -116,7 +116,7 @@
         <TextBlock Text="也可以在资源管理器中复制文件，按 Ctrl + V 粘贴" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" Margin="0,18,0,0" FontSize="12" IsHitTestVisible="False"/>
       </StackPanel>
       <TextBlock Grid.Row="1" Foreground="{StaticResource Muted}" FontSize="13" HorizontalAlignment="Center"
-                 Margin="0,19,0,0" Text="清除文件信息和已知通道隐写    ·    保留原图    ·    自动复查副本"/>
+                 Margin="0,19,0,0" Text="保留位深、透明通道、DPI 和色彩配置    ·    原图不覆盖    ·    自动复查副本"/>
     </Grid>
     <Grid Grid.Row="1" x:Name="Work" Visibility="Collapsed">
       <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -131,7 +131,7 @@
               </DockPanel>
               <TextBlock x:Name="Stats" Foreground="#415962" FontSize="13" Margin="0,6,0,10" TextWrapping="Wrap"/>
               <StackPanel Orientation="Horizontal">
-                <Button x:Name="WithMetadata" Content="只选有元数据的" ToolTip="勾选所有带已知隐写、文件附加信息或图片属性的原图" Style="{StaticResource Small}" Padding="10,5"/>
+                <Button x:Name="WithMetadata" Content="只选有元数据的" ToolTip="选择有已知隐写或文件附加信息的原图，排除仅有图片属性的原图" Style="{StaticResource Small}" Padding="10,5"/>
                 <Button x:Name="WithHidden" Content="只选有隐藏的" ToolTip="勾选发现透明通道或 RGB 隐写标记的原图" Style="{StaticResource Small}" Padding="10,5" Margin="8,0,0,0"/>
               </StackPanel>
             </StackPanel>
@@ -139,7 +139,7 @@
               <ListBox.ItemTemplate>
                 <DataTemplate>
                   <DockPanel ToolTip="{Binding Hint}">
-                    <CheckBox IsChecked="{Binding Marked,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Valid}" VerticalAlignment="Center" Cursor="Hand" Margin="1,0,10,0" AutomationProperties.Name="{Binding Name}" ToolTip="勾选要清理的图片"/>
+                    <CheckBox IsChecked="{Binding Marked,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Eligible}" VerticalAlignment="Center" Cursor="Hand" Margin="1,0,10,0" AutomationProperties.Name="{Binding Name}" ToolTip="勾选要清理的图片"/>
                     <Border Width="43" Height="46" Background="#EBF0F2" CornerRadius="5" Margin="0,0,10,0">
                       <Image Source="{Binding Preview}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
                     </Border>
@@ -180,6 +180,11 @@
         </Border>
       </Grid>
       <Border Grid.Row="1" Background="White" BorderBrush="#DFE7EA" BorderThickness="0,1,0,0" Padding="24,14">
+        <StackPanel>
+        <DockPanel Margin="0,0,0,12">
+          <CheckBox x:Name="Exact" DockPanel.Dock="Right" VerticalAlignment="Center" VerticalContentAlignment="Center" Content="像素完全不变（跳过有隐写的图片）" Cursor="Hand" FontSize="13"/>
+          <TextBlock x:Name="Mode" FontSize="13" Foreground="{StaticResource Muted}" TextWrapping="Wrap" ToolTip="两种模式都保留位深、透明通道、DPI 和色彩配置"/>
+        </DockPanel>
         <DockPanel>
           <Button x:Name="Clean" DockPanel.Dock="Right" Style="{StaticResource Primary}" MinWidth="165" Content="清理并另存" Tag="&#xE74E;"/>
           <Button x:Name="Change" DockPanel.Dock="Right" Content="更改目录" Margin="8,0,14,0" Style="{StaticResource Small}" VerticalAlignment="Center"/>
@@ -189,6 +194,7 @@
             <TextBlock x:Name="Dest" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource Muted}"/>
           </StackPanel>
         </DockPanel>
+        </StackPanel>
       </Border>
     </Grid>
     <Border Grid.Row="1" x:Name="Busy" Background="#F4F7F9" Visibility="Collapsed">

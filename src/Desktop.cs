@@ -28,7 +28,15 @@ namespace NaiClear
             public string Name { get { return Item.Name; } }
             public string Hint { get { return Item.Path; } }
             public bool Valid { get { return Item.Error==null; } }
-            public string Status { get { return Item.Label; } }
+            public string Status { get { return Item.Saved!=null ? (Item.Hidden ? "仅清理隐写位" : "像素完全一致") :
+                SkipReason!=null ? "将跳过" : Item.Label; } }
+            public string SkipReason { get; private set; }
+            public bool Eligible { get { return Valid && SkipReason==null; } }
+            internal void SetMode(bool exact)
+            {
+                SkipReason=Item.Reason ?? (exact && Item.Hidden ? "像素完全不变模式会跳过含隐写的图片" : null);
+                if (PropertyChanged!=null) PropertyChanged(this,new PropertyChangedEventArgs(null));
+            }
             public string MetadataStatus
             {
                 get
@@ -62,10 +70,10 @@ namespace NaiClear
             public event PropertyChangedEventHandler PropertyChanged;
             public bool Marked
             {
-                get { return Valid && Checked; }
+                get { return Eligible && Checked; }
                 set
                 {
-                    if (value==Checked || !Valid) return;
+                    if (value==Checked || !Eligible) return;
                     Checked=value;
                     if (PropertyChanged!=null) PropertyChanged(this,new PropertyChangedEventArgs("Marked"));
                     Changed();
@@ -87,6 +95,8 @@ namespace NaiClear
         void Show(string key, bool yes) { Get<FrameworkElement>(key).Visibility=yes ? Visibility.Visible : Visibility.Collapsed; }
         Finding Current { get { return list.SelectedItem==null ? null : ((Row)list.SelectedItem).Item; } }
         IEnumerable<Finding> Marked { get { return rows.Where(r=>r.Marked).Select(r=>r.Item); } }
+        bool Exact { get { return Get<CheckBox>("Exact").IsChecked==true; } }
+        IEnumerable<Finding> Pending { get { return Marked.Where(i=>!SavedHere(i)); } }
         bool Large { get { return Get<Border>("PreviewOverlay").Visibility==Visibility.Visible; } }
 
         public Desktop(string[] paths)
@@ -116,11 +126,12 @@ namespace NaiClear
                 Show("Actions",false);
             };
             Get<CheckBox>("All").Click+=delegate {
-                bool mark=rows.Any(r=>r.Valid && !r.Marked);
+                bool mark=rows.Any(r=>r.Eligible && !r.Marked);
                 MarkWhere(f=>mark);
             };
             Btn("WithMetadata").Click+=delegate { MarkWhere(f=>f.HasMetadata); };
             Btn("WithHidden").Click+=delegate { MarkWhere(f=>f.Hidden); };
+            Get<CheckBox>("Exact").Click+=delegate { UpdateMode(); ResetOutput(); Select(); };
             Btn("Locate").Click+=delegate { if (Current!=null && Current.Saved!=null) OpenPath(Current.Saved,true); };
             Btn("Open").Click+=delegate { OpenPath(dest,false); };
             Get<Border>("ViewImage").MouseLeftButtonUp+=delegate { Preview(true); };
@@ -134,7 +145,7 @@ namespace NaiClear
             Btn("Change").Click += delegate {
                 string folder=ChooseFolder("选择清理副本的保存目录。重名文件将自动编号。",
                     Directory.Exists(dest) ? dest : Path.GetDirectoryName(dest));
-                if (folder!=null) { dest=folder; ResetOutput(); }
+                if (folder!=null) { dest=folder; ResetOutput(); Select(); }
             };
             toastTimer.Tick += delegate { toastTimer.Stop(); Show("Toast",false); };
             action.Click += delegate {
@@ -296,6 +307,15 @@ namespace NaiClear
             return f.Saved!=null && String.Equals(Path.GetDirectoryName(f.Saved),dest,StringComparison.OrdinalIgnoreCase);
         }
 
+        void UpdateMode()
+        {
+            bool exact=Exact;
+            Label("Mode").Text=exact ? "严格保留像素，跳过有隐写的图片" : "推荐清理 · 无隐写保留全部像素，有隐写仅改承载数据的最低位";
+            foreach (var row in rows) row.SetMode(exact);
+            Btn("WithMetadata").IsEnabled=rows.Any(r=>r.Eligible && r.Item.HasMetadata);
+            Btn("WithHidden").IsEnabled=rows.Any(r=>r.Eligible && r.Item.Hidden);
+        }
+
         void MarkWhere(Func<Finding,bool> predicate)
         {
             marking=true;
@@ -315,7 +335,9 @@ namespace NaiClear
             bool save=paths==null;
             try
             {
-                List<string> files=save ? Marked.Where(i=>!SavedHere(i)).Select(i=>i.Path).ToList() : Engine.Files(paths);
+                bool exact=Exact;
+                List<string> files=save ? Pending.Select(i=>i.Path).ToList() : Engine.Files(paths);
+                if (save && files.Count==0) return;
                 if (files.Count==0) { Warn("没有找到 PNG 图片。文件夹只检查当前层。"); return; }
                 busy=true;
                 Show("Toast",false);
@@ -335,7 +357,7 @@ namespace NaiClear
                         progress.Value=n;
                         status.Text=task+"   "+n+" / "+files.Count;
                     }));
-                },(f,image)=>previews[f.Path]=Thumbnail(image)));
+                },(f,image)=>previews[f.Path]=Thumbnail(image),exact));
                 if (!save)
                 {
                     dest=Path.Combine(Path.GetDirectoryName(files[0]),"已清理");
@@ -367,10 +389,10 @@ namespace NaiClear
                 int valid=rows.Count(r=>r.Valid);
                 int present=rows.Count(r=>r.Valid && r.Item.HasMetadata);
                 int hidden=rows.Count(r=>r.Valid && r.Item.Hidden);
-                Label("Stats").Text="有元数据 "+present+"（含隐藏 "+hidden+"） · 未检出 "+(valid-present)+
+                int props=rows.Count(r=>r.Valid && !r.Item.HasMetadata && r.Item.Properties);
+                Label("Stats").Text="有元数据 "+present+"（含隐藏 "+hidden+"） · 仅属性 "+props+" · 未检出 "+(valid-present-props)+
                     (valid<rows.Length ? "   ·   无法判断 "+(rows.Length-valid)+" 张" : "");
-                Btn("WithMetadata").IsEnabled=present!=0;
-                Btn("WithHidden").IsEnabled=hidden!=0;
+                UpdateMode();
                 list.ItemsSource=null;
                 list.ItemsSource=rows;
                 list.SelectedIndex=selected;
@@ -396,17 +418,19 @@ namespace NaiClear
         {
             if (marking || rows==null) return;
             int count=Marked.Count(), saved=Marked.Count(SavedHere), todo=count-saved;
+            int skipped=rows.Count(r=>r.Valid && !r.Eligible), eligible=rows.Count(r=>r.Eligible);
             int failed=rows.Count(r=>!r.Valid || r.Item.SaveError!=null);
-            Get<CheckBox>("All").IsChecked=count==0 ? false : count==rows.Count(r=>r.Valid) ? true : (bool?)null;
-            Get<CheckBox>("All").IsEnabled=rows.Any(r=>r.Valid);
-            action.IsEnabled=count>0;
-            finished=count>0 && todo==0;
+            Get<CheckBox>("All").IsChecked=count==0 ? false : count==eligible ? true : (bool?)null;
+            Get<CheckBox>("All").IsEnabled=eligible>0;
+            finished=saved>0 && todo==0;
+            action.IsEnabled=finished || todo>0;
             action.Content=finished ? "打开结果文件夹" : todo==0 ? "清理并另存" : "清理并另存 "+todo+" 张";
             action.Tag=finished ? "\uED25" : "\uE74E";
             action.ToolTip=finished ? "查看已通过复查的副本" : "仅处理已勾选且尚未保存的图片  Ctrl+Enter";
             Show("Open",!finished && rows.Any(r=>SavedHere(r.Item)));
-            Label("Summary").Text=(count==0 ? "请勾选要处理的图片" : finished ? "已保存并复查 "+saved+" 张，原图已保留" :
-                "已选 "+count+" 张"+(saved>0 ? "，其中 "+saved+" 张已保存" : "，保留原图并自动复查副本"))+
+            Label("Summary").Text=(eligible==0 ? "没有可处理的图片" : count==0 ? "请勾选要处理的图片" : finished ? "已保存并复查 "+saved+" 张，原图已保留" :
+                "已选 "+count+" 张"+(saved>0 ? "，其中 "+saved+" 张已保存" : skipped==0 ? "，保留原图并自动复查副本" : ""))+
+                (skipped==0 ? "" : "，跳过 "+skipped+" 张")+
                 (failed==0 ? "" : "   ·   "+failed+" 张失败");
             Label("Summary").ToolTip=Label("Summary").Text;
             Label("Dest").Text="保存到   "+dest;
@@ -420,10 +444,13 @@ namespace NaiClear
             if (item==null) return;
             Label("FileName").Text=item.Name;
             Label("FileName").ToolTip=item.Path;
-            Label("Info").Text=item.Error!=null ? "无法打开图片" : "原图预览   ·   "+item.Width+" × "+item.Height;
-            Label("Source").Text=item.Saved==null ? item.Label : "副本已复查，未检出已知元数据";
+            string format=item.Color==6 ? "RGBA" : item.Color==2 ? "RGB" : item.Color==4 ? "灰度 + Alpha" : item.Color==3 ? "索引色" : "灰度";
+            int channels=item.Color==6 ? 4 : item.Color==2 ? 3 : item.Color==4 ? 2 : 1;
+            Label("Info").Text=item.Error!=null ? "无法打开图片" : "原图预览   ·   "+item.Width+" × "+item.Height+"   ·   "+(item.Depth*channels)+" 位 "+format;
+            var row=(Row)list.SelectedItem;
+            Label("Source").Text=(item.Saved==null ? "" : "副本已复查 · ")+row.Status;
             Label("MetadataInfo").Text=((Row)list.SelectedItem).MetadataHint;
-            Label("Notice").Text=item.Error ?? item.SaveError;
+            Label("Notice").Text=item.Error ?? item.SaveError ?? (SavedHere(item) ? null : row.SkipReason);
             Show("Notice",!String.IsNullOrEmpty(Label("Notice").Text));
             Show("Locate",item.Saved!=null);
             Btn("Locate").ToolTip=item.Saved;

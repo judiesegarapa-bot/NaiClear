@@ -11,10 +11,11 @@ namespace NaiClear
     internal sealed class Finding
     {
         public string Path, Error, Saved, SaveError;
-        public int Width, Height;
+        public int Width, Height, Depth, Color;
+        public string Reason;
         public bool AlphaMarker, RgbMarker, Extra, Properties;
         public bool Hidden { get { return AlphaMarker || RgbMarker; } }
-        public bool HasMetadata { get { return Hidden || Extra || Properties; } }
+        public bool HasMetadata { get { return Hidden || Extra; } }
         public string Name { get { return System.IO.Path.GetFileName(Path); } }
         public string Label { get { return (Error??SaveError)!=null ? "处理失败" : Saved!=null ? "已清理并复查" : "待清理"; } }
     }
@@ -36,7 +37,7 @@ namespace NaiClear
             return result.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
-        public static Finding Run(string path, string output, Action<Finding,Png> preview=null)
+        public static Finding Run(string path, string output, Action<Finding,Png> preview=null,bool exact=false)
         {
             var result = new Finding { Path=path };
             try
@@ -44,8 +45,12 @@ namespace NaiClear
                 var image = Png.Load(path);
                 result.Width = image.Width;
                 result.Height = image.Height;
-                result.AlphaMarker=Stealth.HasMarker(image,false);
-                result.RgbMarker=Stealth.HasMarker(image,true);
+                result.Depth=image.Depth;
+                result.Color=image.Color;
+                var markers=Stealth.Detect(image);
+                result.AlphaMarker=markers.Alpha;
+                result.RgbMarker=markers.RGB;
+                result.Reason=markers.Reason;
                 result.Extra=image.HasExtra;
                 result.Properties=image.HasProperties;
                 if (preview!=null) preview(result,image);
@@ -54,15 +59,13 @@ namespace NaiClear
                     try
                     {
                         if (File.Exists(output)) throw new IOException("已存在同名文件，未覆盖");
-                        bool opaque=image.MinAlpha>=254;
-                        Stealth.Clear(image,result.AlphaMarker,result.RgbMarker);
-                        byte[] encoded = image.Encode();
+                        markers.Clear(image,exact);
+                        byte[] encoded = image.Encode(result.Hidden);
                         WriteNew(output, encoded, delegate(string tmp) {
                             var check = Png.Load(tmp,true);
-                            if (check.Width != image.Width || check.Height != image.Height ||
-                                Stealth.HasMarker(check,false) || Stealth.HasMarker(check,true) ||
-                                (opaque && check.MinAlpha!=255))
-                                throw new InvalidDataException("清理复查未通过");
+                            image.CompareStructure(check,result.Hidden);
+                            var remaining=Stealth.Detect(check);
+                            if (remaining.Alpha || remaining.RGB) throw new InvalidDataException("隐写复查未通过");
                             for (int i=0; i<image.Pixels.Length; i++)
                                 if (check.Pixels[i] != image.Pixels[i]) throw new InvalidDataException("像素复查未通过");
                         });
@@ -90,7 +93,7 @@ namespace NaiClear
             finally { if (File.Exists(tmp)) File.Delete(tmp); }
         }
 
-        public static Finding[] Batch(IList<string> paths, string directory, bool rename, Action<int> progress, Action<Finding,Png> preview=null)
+        public static Finding[] Batch(IList<string> paths, string directory, bool rename, Action<int> progress, Action<Finding,Png> preview=null,bool exact=false)
         {
             int done = 0;
             var jobs = new Finding[paths.Count];
@@ -112,7 +115,7 @@ namespace NaiClear
                 }
             }
             Parallel.For(0, paths.Count, new ParallelOptions { MaxDegreeOfParallelism=2 }, i => {
-                jobs[i]=Run(paths[i],dest[i],preview);
+                jobs[i]=Run(paths[i],dest[i],preview,exact);
                 if (progress!=null) lock(jobs) progress(++done);
             });
             return jobs;
@@ -125,11 +128,12 @@ namespace NaiClear
                 var json=new JavaScriptSerializer { MaxJsonLength=67108864 };
                 try
                 {
-                    if (args.Length!=3 || args[0]!="--clean")
-                        throw new ArgumentException("NaiClear.exe --clean INPUT OUTPUT_DIR");
+                    bool exact=args.Length==4 && args[3]=="--exact";
+                    if ((args.Length!=3 && !exact) || args[0]!="--clean")
+                        throw new ArgumentException("NaiClear.exe --clean INPUT OUTPUT_DIR [--exact]");
                     var files=Files(new[]{args[1]});
                     if (files.Count == 0) throw new ArgumentException("没有可处理的 PNG");
-                    var results=Batch(files,Path.GetFullPath(args[2]),false,null);
+                    var results=Batch(files,Path.GetFullPath(args[2]),false,null,null,exact);
                     writer.WriteLine(json.Serialize(results.Select(x=>new {
                         file=x.Name, saved=Path.GetFileName(x.Saved), error=x.Error??x.SaveError
                     }).ToArray()));

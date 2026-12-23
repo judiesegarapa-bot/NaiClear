@@ -1,5 +1,5 @@
 const $ = selector => document.querySelector(selector);
-const list = $("#list"), viewer = $("#viewer"), all = $("#all");
+const list = $("#list"), viewer = $("#viewer"), all = $("#all"), exact = $("#exact");
 let rows = [], index = -1, job = null, download = null, dragDepth = 0;
 
 function message(text = "") {
@@ -53,7 +53,7 @@ async function run(action) {
   $("header").inert = true;
   $("#cancel").focus({ preventScroll: true });
   try {
-    current.worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+    current.worker = new Worker(new URL("./worker.js?v=1.1.0", import.meta.url), { type: "module" });
     current.worker.onerror = event => {
       event.preventDefault();
       current.failure = new Error("无法启动图片处理模块，请刷新页面或使用新版浏览器");
@@ -67,7 +67,7 @@ async function run(action) {
         if (data.error) reject(new Error(data.error));
         else resolve(data.result);
       };
-      current.worker.postMessage({ task, file });
+      current.worker.postMessage({ task, file, exact: exact.checked });
     });
     await action(process, current);
   } catch (error) {
@@ -87,8 +87,12 @@ $("#cancel").onclick = () => {
   job.reject?.(new Error("已取消"));
 };
 
+function eligible(row) {
+  return !!row.info && !row.skip;
+}
+
 function updateSelection() {
-  const valid = rows.filter(r => r.info);
+  const valid = rows.filter(eligible);
   const selected = valid.filter(r => r.checked);
   const n = selected.length;
   all.checked = n > 0 && n === valid.length;
@@ -101,7 +105,8 @@ function updateSelection() {
     $("#selection").textContent = "已清理并复查 " + download.count + " 张，原图已保留";
   } else {
     button.textContent = n > 1 ? "清理并下载 ZIP" : "清理并下载 PNG";
-    $("#selection").textContent = n ? "已选 " + n + " 张，下载前自动复查" : "请勾选要清理的图片";
+    $("#selection").textContent = n ? "已选 " + n + " 张，下载前自动复查" :
+      valid.length ? "请勾选要清理的图片" : "没有可处理的图片，请查看跳过原因";
   }
 }
 
@@ -112,7 +117,7 @@ function changeSelection() {
 
 function choose(predicate) {
   for (const row of rows) {
-    row.box.checked = row.checked = !!row.info && predicate(row);
+    if (eligible(row)) row.box.checked = row.checked = row.preferred = predicate(row);
   }
   if (!rows[index]?.checked) {
     const first = rows.findIndex(row => row.checked);
@@ -126,12 +131,14 @@ $("#marked").onclick = () => choose(r => r.metadata);
 $("#hiddenOnly").onclick = () => choose(r => r.info.hidden);
 
 function showStatus(row) {
-  const text = row.error || (row.done ? "已清理并复查" : "待清理");
-  const state = row.error ? "error" : row.done ? "ok" : "";
-  row.small.textContent = row.error ? "处理失败" : text;
+  const result = row.info?.hidden ? "仅清理隐写位" : "像素完全一致";
+  const text = row.skip ? "已跳过 · " + row.skip : row.error || (row.done ? "已复查 · " + result : "待清理");
+  const state = row.skip ? "skipped" : row.error ? "error" : row.done ? "ok" : "";
+  row.small.textContent = row.skip ? "已跳过" : row.error ? "处理失败" : row.done ? result : text;
+  row.small.title = text;
   row.small.className = state;
   if (row === rows[index]) {
-    $("#status").textContent = row.done && !row.error ? "副本已复查，未检出已知元数据" : text;
+    $("#status").textContent = text;
     $("#status").className = state;
   }
 }
@@ -148,8 +155,8 @@ function select(i, scroll = false) {
   $("#photo").hidden = !info;
   if (info) {
     $("#photo").src = row.url;
-    const types = [info.alpha && "透明通道隐写", info.rgb && "RGB 隐写", info.extra && "文件附加信息", info.properties && "图片属性"];
-    $("#info").textContent = "原图 " + info.width + " × " + info.height + " · " + (types.filter(Boolean).join("、") || "未检出已知元数据");
+    const types = [info.alpha && "透明通道隐写", info.rgb && "RGB 隐写", info.extra && "文件附加信息", info.properties && "保留图片属性"];
+    $("#info").textContent = "原图 " + info.width + " × " + info.height + " · " + info.format + " · " + (types.filter(Boolean).join("、") || "未检出已知元数据");
     $("#viewer img").src = row.url;
     $("#viewer span").textContent = (i + 1) + " / " + rows.length;
   } else {
@@ -159,6 +166,38 @@ function select(i, scroll = false) {
   showStatus(row);
 }
 
+function applyMode() {
+  releaseDownload();
+  message();
+  $("#modeName").textContent = exact.checked ? "像素完全不变" : "推荐清理";
+  if (!rows.length) return;
+  for (const row of rows) {
+    const info = row.info;
+    row.skip = !info ? "" : !info.canClean ? info.reason || "无法安全清理" :
+      exact.checked && info.hidden ? "保留全部像素时无法移除隐写，取消勾选可使用推荐清理" : "";
+    row.box.disabled = !eligible(row);
+    row.box.checked = row.checked = eligible(row) && row.preferred;
+    row.done = false;
+    if (info) row.error = "";
+    showStatus(row);
+  }
+  const valid = rows.filter(eligible);
+  const readable = rows.filter(r => r.info);
+  const found = readable.filter(r => r.metadata).length;
+  const hidden = readable.filter(r => r.info.hidden).length;
+  const props = readable.filter(r => !r.metadata && r.info.properties).length;
+  const skipped = readable.length - valid.length;
+  const errors = rows.length - readable.length;
+  $("#count").textContent = "原图  " + rows.length + " 张";
+  $("#stats").textContent = "有元数据 " + found + "（含隐藏 " + hidden + "） · 仅属性 " + props + " · 未检出 " + (readable.length-found-props) +
+    (skipped ? " · 跳过 " + skipped : "") + (errors ? " · 无法判断 " + errors : "");
+  $("#marked").disabled = !valid.some(r => r.metadata);
+  $("#hiddenOnly").disabled = !valid.some(r => r.info.hidden);
+  updateSelection();
+}
+exact.onchange = applyMode;
+applyMode();
+
 function render() {
   const group = document.createDocumentFragment();
   rows.forEach((row, i) => {
@@ -166,10 +205,9 @@ function render() {
     const el = row.el = $("#row").content.firstElementChild.cloneNode(true);
     const box = row.box = el.querySelector("input");
     box.setAttribute("aria-label", "选中 " + file.name);
-    box.disabled = !info;
-    box.checked = row.checked = !!info;
-    box.onchange = () => { row.checked = box.checked; changeSelection(); };
-    row.metadata = !!info && (info.hidden || info.extra || info.properties);
+    row.preferred = true;
+    box.onchange = () => { row.preferred = row.checked = box.checked; changeSelection(); };
+    row.metadata = !!info && (info.hidden || info.extra);
     if (info) {
       row.url = URL.createObjectURL(file);
       el.querySelector("img").src = row.url;
@@ -183,21 +221,14 @@ function render() {
     const button = el.querySelector("button");
     button.title = file.name;
     button.onclick = () => select(i);
-    showStatus(row);
     group.append(el);
   });
   list.replaceChildren(group);
   list.scrollTop = 0;
-  const found = rows.filter(r => r.metadata).length, hidden = rows.filter(r => r.info?.hidden).length;
-  const errors = rows.filter(r => !r.info).length;
-  $("#count").textContent = "原图  " + rows.length + " 张";
-  $("#stats").textContent = "有元数据 " + found + "（含隐藏 " + hidden + "） · 未检出 " + (rows.length - found - errors) + (errors ? " · 无法判断 " + errors : "");
-  $("#marked").disabled = !found;
-  $("#hiddenOnly").disabled = !hidden;
+  applyMode();
   $("#intro").hidden = true;
   $("#workspace").hidden = false;
   select(Math.max(0, rows.findIndex(r => r.info)));
-  updateSelection();
 }
 
 // The browser hides absolute paths. Compare bytes only for colliding names
@@ -251,7 +282,7 @@ function load(resolveFiles) {
 
 $("#clean").onclick = () => {
   if (download) return save();
-  const selection = rows.filter(r => r.checked);
+  const selection = rows.filter(r => eligible(r) && r.checked);
   if (!selection.length) return;
   run(async (process, current) => {
     const passed = [];

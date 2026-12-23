@@ -13,8 +13,8 @@ Both versions process images on your device and leave the originals untouched. T
 ## Quick start
 
 1. Drop one or more PNGs, folders, or a mix of both into the window. Only the top level of each folder is included.
-2. Check the labels under the file names. All valid files are selected by default. Choose **只选有元数据的** to select files with metadata, or **只选有隐藏的** to select only those with known hidden markers.
-3. Click the main button or press **Ctrl + Enter**. NaiClear verifies each cleaned copy before saving it.
+2. All readable files start selected. Choose **只选有元数据的** for hidden or extra information, or **只选有隐藏的** for known hidden markers alone.
+3. Choose a mode and click the main button or press **Ctrl + Enter**. NaiClear verifies each cleaned copy before saving it.
 
 | Version | One image | Multiple images |
 | --- | --- | --- |
@@ -22,6 +22,15 @@ Both versions process images on your device and leave the originals untouched. T
 | Windows | Save a PNG copy | Save copies in the `已清理` folder or a folder of your choice |
 
 The Windows app runs from a single `NaiClear.exe` file. The web app needs a recent browser with built-in compression support. For large batches, split the files into smaller groups if your device runs low on memory.
+
+## Cleaning modes
+
+| Mode | When a known marker appears in alpha or RGB |
+| --- | --- |
+| **推荐清理** (Recommended, default) | Targets a visually lossless result. Only the low bits within the hidden data range can change. Each affected channel value can change by 1, so pixels may differ. |
+| **像素完全不变** (Exact pixels) | Skips the marked file entirely and continues with other files. Every saved copy has exactly the original pixel values. |
+
+Both modes remove text, EXIF, provenance records, unrecognized ancillary chunks and trailing data. **When no known marker is detected, the compressed pixel data (`IDAT`) stays byte-for-byte identical**, including alpha values of 254. Removing metadata can still change the file size.
 
 ## What the labels mean
 
@@ -33,9 +42,14 @@ The Windows app runs from a single `NaiClear.exe` file. The web app needs a rece
 | 未检出 | No supported marker or extra data was detected. |
 | 无法判断 | The file is unreadable, unsupported, or over the limit. NaiClear skips it. |
 
-The cleaned PNG contains only `IHDR`, `IDAT`, and `IEND`. If all alpha values are 254 or 255, the output is opaque RGB. Clearing hidden data changes each affected channel value by at most one. Removing an ICC profile can change how colors appear.
+The removable metadata count excludes images labeled **仅图片属性**. NaiClear never decompresses hidden payloads or displays or exports prompts. Recommended mode clears the marker, length field, declared payload and recognized recovery data. It skips a file if the range is malformed or cannot be edited safely.
 
-NaiClear supports static PNGs up to 8 bits per channel, 40 million pixels, and 256 MB per image. It cannot guarantee removal of unknown steganography or visible watermarks. **Check file names before sharing** in case they contain prompts or personal information.
+## What stays in the image
+
+- Copies retain the original `IHDR` (dimensions, color type, bit depth and interlacing), palette, transparency and color chunks such as `iCCP`, `gAMA`, `cHRM` and `sRGB`. An intact ICC profile can include author or vendor credits.
+- NaiClear preserves `pHYs` when present. Otherwise it converts valid horizontal and vertical resolutions in EXIF IFD0, in inches or centimeters, to the nearest whole pixels per meter. If neither source is available, the density stays unspecified. Removing EXIF orientation can affect how a viewer displays the image. NaiClear never rotates the pixels.
+
+NaiClear supports static PNGs up to 40 million pixels and 256 MB per image, including unmarked 16-bit and indexed PNGs. Unknown steganography and visible watermarks may remain. **Check file names before sharing** in case they contain prompts or personal information.
 
 ## Prompt for a coding agent
 
@@ -46,13 +60,15 @@ Build a fully open-source cleaner for NovelAI PNG metadata. Keep it focused on c
 
 Provide a static web app for GitHub Pages and a standalone Windows executable. Use a Simplified Chinese interface. Support dropping multiple images and folders together, batch selection, original previews, and shortcuts to select files with metadata or hidden data. Process images locally. Never upload or log image contents or add analytics.
 
-Label each original as hidden data, extra file information, image properties only, nothing detected, or unable to check. Inspect ancillary PNG chunks and trailing data. Check the least significant bits of straight alpha and RGB samples for stealth_pngcomp, stealth_pnginfo, stealth_rgbcomp, and stealth_rgbinfo. Scan by rows and columns from all four corners. Do not decompress hidden payloads.
+Label each original as hidden data, extra file information, image properties only, nothing detected, or unable to check. Include only the first two categories in the removable metadata count and selection shortcut. Inspect ancillary PNG chunks and trailing data. Check the least significant bits of straight alpha and RGB samples for stealth_pngcomp, stealth_pnginfo, stealth_rgbcomp, and stealth_rgbinfo. Scan by rows and columns from all four corners. Do not decompress hidden payloads.
 
-Rebuild each static PNG with only IHDR, IDAT, and IEND. Clear hidden data throughout each matching channel, including the payload. If all alpha values are 254 or 255, make the output opaque. Preserve actual transparency. Keep RGB values identical unless an RGB marker is present. Change affected channel values by at most one. Avoid premultiplied Canvas pixels when generating the output.
+Remove text, EXIF, provenance, unknown ancillary chunks and trailing data. Preserve IHDR, PLTE, tRNS and image properties including iCCP, gAMA, cHRM, sRGB and pHYs verbatim. If pHYs is absent, convert valid EXIF IFD0 density in inches or centimeters to the nearest whole pixels per meter. Leave unspecified density absent. Explain that ICC profiles may contain credits and removing EXIF orientation can affect viewing.
 
-Decode each copy again and check dimensions, expected pixels, extra chunks, trailing bytes, and known markers. Explain why damaged, unsupported, or oversized images were skipped. Preserve originals and avoid name collisions. In the web app, download one PNG or a ZIP with UTF-8 file names for multiple images. On Windows, save copies to a selected folder.
+Copy unmarked IDAT data verbatim, including 16-bit and indexed files and alpha values of 254. Recommended mode (推荐清理) may edit only the low bits covering a known marker, length, declared payload and recognized recovery data. Limit changes to 1 per affected value. Distinguish visually lossless results from exact pixels. Exact mode (像素完全不变) skips marked files. Support NaiClear.exe --clean INPUT OUTPUT_DIR [--exact]. Avoid premultiplied Canvas pixels when generating output.
 
-Include the complete source, icons, README, 0BSD license, and tests for ordinary, mirrored, rotated, transparent, indexed, duplicate-name, and damaged images. Run the tests and report the results.
+Check each copy for matching dimensions, image properties, expected pixels, extra chunks, trailing bytes and known markers. Explain skips for damaged, unsupported or oversized images and uncertain hidden data ranges. Preserve originals and avoid name collisions. In the web app, download one PNG or a ZIP with UTF-8 file names for multiple images. On Windows, save copies to a selected folder.
+
+Include the complete source, icons, README, 0BSD license, and tests for both modes, reflections, rotations, nearly opaque pixels, 16-bit, indexed, interlaced, density, duplicate names and damaged files. Run the tests and report the results.
 ```
 
 ## Source and tests
@@ -71,6 +87,7 @@ node --test tests/zip.mjs
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\scenarios.ps1 -Exe .\NaiClear.exe
+node tests/web-core.mjs --exe .\NaiClear.exe  # Optional pixel comparison between both versions
 ```
 
 ## License

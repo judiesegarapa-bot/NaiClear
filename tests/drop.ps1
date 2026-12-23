@@ -43,6 +43,17 @@ function Assert-NaiStatus([string]$label) {
         Write-Output "$label hidden,additional,properties,none,unknown=$($counts -join ',')"
         if (($counts -join ',') -ne '26,2,2,3,0') { throw "$label incorrect reference totals" }
     }
+    if ($label -eq 'Folder') {
+        $mode = $window.FindName('Exact')
+        if ($mode.IsChecked) { throw 'Exact mode must be opt-in.' }
+        foreach ($strict in $true, $false) {
+            $mode.IsChecked = $strict
+            $mode.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.CheckBox]::ClickEvent))
+            $expectedCount = if ($strict) { 7 } else { 33 }
+            if (@($list.Items | Where-Object Marked).Count -ne $expectedCount -or
+                $window.FindName('WithHidden').IsEnabled -eq $strict) { throw 'Mode switch failed.' }
+        }
+    }
     # WPF virtualizes off-screen rows. Check the actual text binding on the first row.
     $list.ScrollIntoView($list.Items[0])
     $list.UpdateLayout()

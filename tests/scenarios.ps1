@@ -17,6 +17,52 @@ using System.Windows.Media.Imaging;
 public static class SyntheticPng {
     const int W = 53, H = 47; // Distinct dimensions exercise both scan axes.
 
+    static void Write32(Stream s, uint n) {
+        for (int shift = 24; shift >= 0; shift -= 8) s.WriteByte((byte)(n >> shift));
+    }
+
+    static void Chunk(Stream s, string type, params byte[] data) {
+        Write32(s, (uint)data.Length);
+        uint crc = 0xffffffff;
+        foreach (byte[] piece in new[] { Encoding.ASCII.GetBytes(type), data }) {
+            s.Write(piece, 0, piece.Length);
+            foreach (byte value in piece) {
+                crc ^= value;
+                for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xedb88320u : 0);
+            }
+        }
+        Write32(s, ~crc);
+    }
+
+    // Supply a known 72 DPI pHYs independently of the encoder's default DPI.
+    static void Save(Stream file, byte[] png, string kind) {
+        file.Write(png, 0, 33);
+        Chunk(file, "pHYs", 0,0,11,19, 0,0,11,19, 1); // 2835 pixels/metre
+        if (kind == "properties" || kind == "alpha-normal") {
+            Chunk(file, "gAMA", 0,0,177,143);
+            Chunk(file, "sBIT", 8,8,8,8);
+            Chunk(file, "bKGD", 0,35,0,16,0,253);
+            Chunk(file, "oFFs", 0,0,0,1,0,0,0,2,0);
+            Chunk(file, "sCAL", 1,49,0,49);
+        }
+        bool interlaced = kind == "interlaced";
+        if ((png[28] == 1) != interlaced || (png[24] == 16) != (kind == "gray16"))
+            throw new InvalidDataException("Unexpected fixture IHDR: " + kind);
+        bool palette = false, trans = false;
+        for (int i = 33; i < png.Length; ) {
+            int n = png[i] << 24 | png[i+1] << 16 | png[i+2] << 8 | png[i+3];
+            string name = Encoding.ASCII.GetString(png, i + 4, 4);
+            if (name != "pHYs") file.Write(png, i, n + 12);
+            if (name == "PLTE") {
+                palette = true;
+                Chunk(file, "hIST", new byte[2 * n / 3]);
+            }
+            if (name == "tRNS") trans = true;
+            i += n + 12;
+        }
+        if (kind == "indexed" && (!palette || !trans)) throw new InvalidDataException("Missing palette or tRNS");
+    }
+
     static byte[] Packet(bool rgb) {
         byte[] body = Encoding.UTF8.GetBytes("{\"Description\":\"secret-alpha-3098\",\"Comment\":\"{\\\"seed\\\":57291033}\"}");
         if (!rgb) {
@@ -42,10 +88,16 @@ public static class SyntheticPng {
             pixels[i*4] = (byte)(i * 61);
             pixels[i*4 + 1] = (byte)(i * 29);
             pixels[i*4 + 2] = (byte)(i * 31);
-            pixels[i*4 + 3] = (byte)(kind == "transparent" ? i % 256 : 255);
+            pixels[i*4 + 3] = (byte)(kind == "transparent" ? i % 256 : kind == "all254" ? 254 :
+                kind == "near-opaque" || kind == "alpha-normal" ? 254 + (i & 1) : 255);
         }
         if (alpha || rgb) {
             byte[] packet = Packet(rgb);
+            if (kind == "alpha-recovery") {
+                int start = packet.Length;
+                Array.Resize(ref packet, start + 7);
+                new byte[] {0, 0, 0, 24, 9, 7, 22}.CopyTo(packet, start);
+            }
             for (int bit = 0; bit < packet.Length * 8; bit++) {
                 int pixel = rgb ? bit / 3 : bit;
                 int x = pixel / H, y = pixel % H;
@@ -56,13 +108,26 @@ public static class SyntheticPng {
                 pixels[channel] = (byte)((pixels[channel] & 254) | value);
             }
         }
-        BitmapSource bitmap = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, pixels, w * 4);
+        BitmapSource bitmap = BitmapSource.Create(w, h, 72, 72, PixelFormats.Bgra32, null, pixels, w * 4);
         if (kind == "opaque" || rgb) bitmap = new FormatConvertedBitmap(bitmap, PixelFormats.Bgr24, null, 0);
+        if (kind == "indexed") {
+            var palette = new BitmapPalette(new[] { Colors.Black, Colors.White, Colors.Transparent, Colors.Blue });
+            byte[] indices = new byte[w*h];
+            for (int i = 0; i < indices.Length; i++) indices[i] = (byte)(i % 4);
+            bitmap = BitmapSource.Create(w, h, 72, 72, PixelFormats.Indexed8, palette, indices, w);
+        }
+        if (kind == "gray16")
+            bitmap = BitmapSource.Create(w, h, 72, 72, PixelFormats.Gray16, null, pixels, 2*w);
         var encoder = new PngBitmapEncoder();
+        if (kind == "interlaced") encoder.Interlace = PngInterlaceOption.On;
         var metadata = new BitmapMetadata("png");
         metadata.SetQuery("/tEXt/{str=Description}", "secret-text-6451");
         encoder.Frames.Add(BitmapFrame.Create(bitmap, null, metadata, null));
-        using (var file = File.Create(path)) encoder.Save(file);
+        using (var png = new MemoryStream())
+        using (var file = File.Create(path)) {
+            encoder.Save(png);
+            Save(file, png.ToArray(), kind);
+        }
     }
 
     static byte[] Read(string path, string kind) {
@@ -109,22 +174,16 @@ public static class SyntheticPng {
         if (!Encoding.ASCII.GetString(File.ReadAllBytes(input)).Contains("secret-text-6451") ||
             Encoding.ASCII.GetString(File.ReadAllBytes(output)).Contains("secret-text-6451"))
             throw new InvalidDataException("PNG text removal failed: " + kind);
-        bool changed = false;
-        for (int i = 0; i < a.Length; i++) {
-            bool alpha = i % 4 == 3;
-            int expected = alpha && kind.StartsWith("alpha-") ? 255 : a[i];
-            int tolerance = !alpha && kind == "rgb" ? 1 : 0;
-            if (Math.Abs(expected - b[i]) > tolerance) throw new InvalidDataException("Unexpected pixel change: " + kind);
-            if (a[i] != b[i]) changed = true;
-        }
-        if (!changed && (kind.StartsWith("alpha-") || kind == "rgb"))
-            throw new InvalidDataException("Hidden data unchanged: " + kind);
+        if (kind == "gray16") return; // Byte-for-byte IDAT comparison in verify.ps1.
+        if (!kind.StartsWith("alpha-") && kind != "rgb")
+            for (int i = 0; i < a.Length; i++)
+                if (a[i] != b[i]) throw new InvalidDataException("Unexpected pixel change: " + kind);
     }
 }
 '@
 }
 
-function Invoke-PngTool([string]$Arguments, [switch]$ExpectFailure) {
+function Invoke-PngTool([string]$Arguments, [switch]$ExpectFailure, [switch]$ExpectSkipped) {
     # Redirect output explicitly because Windows GUI executables return immediately in some shells.
     $proc = New-Object System.Diagnostics.Process
     try {
@@ -148,7 +207,8 @@ function Invoke-PngTool([string]$Arguments, [switch]$ExpectFailure) {
         if ($combined -match 'secret-alpha-3098|secret-text-6451|57291033|stealth_|prompt|description|comment|parameters|seed|pngText') {
             throw 'CLI disclosed image metadata.'
         }
-        if (($proc.ExitCode -ne 0) -ne [bool]$ExpectFailure) {
+        if (($ExpectSkipped -and $proc.ExitCode -ne 1) -or
+            (!$ExpectSkipped -and (($proc.ExitCode -ne 0) -ne [bool]$ExpectFailure))) {
             throw "Unexpected exit $($proc.ExitCode): $Arguments"
         }
         if ($combined -match '"(?!file"|saved"|error")[^"\\]*"\s*:') {
@@ -163,16 +223,24 @@ function Invoke-PngTool([string]$Arguments, [switch]$ExpectFailure) {
     }
 }
 
-$cases = 'alpha-normal', 'alpha-flipped', 'alpha-rotated', 'transparent', 'opaque', 'rgb'
-function Assert-CleanReport([string]$json) {
+$marked = 'alpha-normal', 'alpha-flipped', 'alpha-rotated', 'alpha-recovery', 'rgb'
+$cases = $marked + @('transparent', 'opaque', 'all254', 'all255', 'near-opaque', 'indexed', 'interlaced', 'gray16', 'properties')
+function Assert-CleanReport([string]$json, [string[]]$Kinds = $cases, [switch]$Exact) {
     if (!$json.TrimStart().StartsWith('[')) { throw 'Expected a JSON array.' }
-    $items = ConvertFrom-Json -InputObject $json
-    if ($items.Count -ne $cases.Count) { throw 'Wrong number of cleaning results.' }
-    foreach ($kind in $cases) {
+    $items = @(ConvertFrom-Json -InputObject $json | ForEach-Object { $_ })
+    if ($items.Count -ne $Kinds.Count) { throw 'Wrong number of cleaning results.' }
+    foreach ($kind in $Kinds) {
         $match = @($items | Where-Object { $_.file -eq "$kind.png" })
-        if ($match.Count -ne 1 -or $match[0].saved -cne "$kind.png" -or $null -ne $match[0].error -or
+        if ($match.Count -ne 1 -or
             (($match[0].PSObject.Properties.Name | Sort-Object) -join ',') -cne 'error,file,saved') {
             throw "Unexpected cleaning report for $kind"
+        }
+        if ($Exact -and $kind -in $marked) {
+            if ($null -ne $match[0].saved -or [string]::IsNullOrWhiteSpace($match[0].error)) {
+                throw "Missing skip in exact report for $kind"
+            }
+        } elseif ($match[0].saved -cne "$kind.png" -or $null -ne $match[0].error) {
+            throw "Unexpected cleaning error for $kind"
         }
     }
 }
@@ -202,9 +270,33 @@ try {
     $cleanArgs = '--clean "{0}" "{1}"' -f $source, $dest
     Assert-CleanReport (Invoke-PngTool $cleanArgs)
     if ([IO.Directory]::GetFileSystemEntries($dest).Length -ne $cases.Count) { throw 'Unexpected output files.' }
+    & (Join-Path $PSScriptRoot 'verify.ps1') -Original $source -Clean $dest
+    $exact = Join-Path $work 'exact files'
+    $exactArgs = '--clean "{0}" "{1}" --exact' -f $source, $exact
+    Assert-CleanReport (Invoke-PngTool $exactArgs -ExpectSkipped) -Exact
+    if ([IO.Directory]::GetFileSystemEntries($exact).Length -ne ($cases.Count - $marked.Count)) {
+        throw 'Exact mode did not skip only marked images.'
+    }
+    $single = Join-Path $work 'single exact'
+    foreach ($kind in 'alpha-normal', 'near-opaque') {
+        $argsSingle = '--clean "{0}" "{1}" --exact' -f (Join-Path $source "$kind.png"), $single
+        $skip = $kind -in $marked
+        Assert-CleanReport (Invoke-PngTool $argsSingle -ExpectSkipped:$skip) -Exact -Kinds @($kind)
+        if ($skip -and (Test-Path -LiteralPath (Join-Path $single "$kind.png"))) { throw 'Marker saved in exact mode.' }
+    }
     foreach ($kind in $cases) {
         $path = Join-Path $source "$kind.png"
         [SyntheticPng]::Check($path, (Join-Path $dest "$kind.png"), $kind)
+        $exactFile = Join-Path $exact "$kind.png"
+        if ($kind -in $marked) {
+            if (Test-Path -LiteralPath $exactFile) { throw "Exact mode wrote $kind" }
+        } else {
+            [SyntheticPng]::Check($path, $exactFile, $kind)
+            if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($exactFile)) -cne
+                [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $dest "$kind.png")))) {
+                throw "Exact mode changed an unmarked PNG: $kind"
+            }
+        }
         if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne $snapshots[$kind]) { throw "Source modified: $kind" }
     }
 
@@ -219,7 +311,7 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $bad 'broken.png'), [byte[]](137,80,78,71,13,10,26,10,0))
     $null = Invoke-PngTool ('--clean "{0}" "{1}"' -f $bad, $badOut) -ExpectFailure
     if (Test-Path -LiteralPath (Join-Path $badOut 'broken.png')) { throw 'Broken PNG published.' }
-    Write-Output 'PASS: 6 cleaning cases, private reports, blocked scan/export, source preservation, no overwrite, broken PNG rejection.'
+    Write-Output "PASS: $($cases.Count) cleaning cases, exact mode, private reports, blocked scan/export, source preservation, no overwrite, broken PNG rejection."
 } finally {
     $resolved = (Resolve-Path -LiteralPath $work).ProviderPath
     if ($resolved -eq [IO.Path]::GetFullPath((Join-Path $tempRoot $leaf))) {

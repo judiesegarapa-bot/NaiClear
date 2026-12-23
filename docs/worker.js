@@ -1,9 +1,9 @@
-import { inspect, clean } from "./png.js";
-import { makeZip } from "./zip.js";
+import { inspect, clean } from "./png.js?v=1.1.0";
+import { makeZip } from "./zip.js?v=1.1.0";
 
 // Work on one file at a time. Only the final compressed files are kept for ZIP assembly.
 let batch = [];
-self.onmessage = async ({ data: { task, file } }) => {
+self.onmessage = async ({ data: { task, file, exact = false } }) => {
   try {
     if (task === "finish") {
       const blob = batch.length === 1 ? new Blob([batch[0].data], { type: "image/png" }) : makeZip(batch);
@@ -17,7 +17,7 @@ self.onmessage = async ({ data: { task, file } }) => {
     if (task === "inspect") {
       self.postMessage({ result: await inspect(bytes) });
     } else if (task === "clean") {
-      const data = await clean(bytes);
+      const data = await clean(bytes, { exact });
       batch.push({ name: file.name, data });
       self.postMessage({ result: true });
     }
