@@ -71,6 +71,8 @@ details[open] svg { transform: rotate(-90deg) }
 details p { max-width: 78ch; margin: 10px 0; font-size: 13px }
 footer { border-top: 1px solid var(--rule); padding: 18px 0 23px; color: #63777c; font-size: 13px; justify-content: space-between }
 footer span:first-child { font-weight: 600 }
+.guides { display: flex; gap: 16px; color: var(--teal) }
+.guides a:hover { text-decoration: underline }
 .toolbar,.result { padding: 20px 24px; gap: 10px }
 .toolbar h2 { font-size: 19px; margin-bottom: 4px }
 .toolbar>div,.result>p { margin-right: auto }

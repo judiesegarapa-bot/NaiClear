@@ -2,6 +2,8 @@
 
 # NaiClear · NovelAI 元数据清理
 
+**简体中文** · [English](README.en.md)
+
 **这个项目只做一件事，清理 NovelAI 生成的 PNG 图片中的元数据。** 不提供提示词查看、参数提取、图片生成或其他工具。
 
 [打开网页版](https://judiesegarapa-bot.github.io/NaiClear/) · [下载 Windows 版](https://github.com/judiesegarapa-bot/NaiClear/releases/latest/download/NaiClear.exe) · [使用说明](使用说明.md)

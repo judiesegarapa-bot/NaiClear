@@ -4,7 +4,9 @@
 !/.gitattributes
 !/LICENSE
 !/README.md
+!/README.en.md
 !/使用说明.md
+!/USAGE.en.md
 !/build.ps1
 !/src/
 !/tests/
